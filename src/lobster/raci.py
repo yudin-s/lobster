@@ -22,6 +22,7 @@ class RoleDefinition:
     tags: list[str]
     keywords: list[str]
     default_terminal_commands: list[str]
+    terminal_command_modes: dict[str, str]
     default_python_snippets: list[str]
     default_web_queries: list[str]
 
@@ -80,6 +81,7 @@ def derive_roles_from_goal(
                 responsibilities=role_def.responsibilities,
                 specialization_tags=role_def.tags,
                 default_terminal_commands=role_def.default_terminal_commands,
+                terminal_command_modes=role_def.terminal_command_modes,
                 default_python_snippets=role_def.default_python_snippets,
                 default_web_queries=role_def.default_web_queries,
             )
@@ -103,6 +105,7 @@ def _build_role(
     responsibilities: list[str],
     specialization_tags: list[str],
     default_terminal_commands: list[str],
+    terminal_command_modes: dict[str, str],
     default_python_snippets: list[str],
     default_web_queries: list[str],
 ) -> AgentRole:
@@ -115,6 +118,7 @@ def _build_role(
         system_prompt=_render_system_prompt(name, goal, purpose, assignment, responsibilities, specialization_tags),
         specialization_tags=specialization_tags,
         default_terminal_commands=default_terminal_commands,
+        terminal_command_modes=terminal_command_modes,
         default_python_snippets=default_python_snippets,
         default_web_queries=default_web_queries,
     )
@@ -150,6 +154,7 @@ def _derive_specialized_roles(
                     ),
                     specialization_tags=list(role_def.tags),
                     default_terminal_commands=list(role_def.default_terminal_commands),
+                    terminal_command_modes=dict(role_def.terminal_command_modes),
                     default_python_snippets=list(role_def.default_python_snippets),
                     default_web_queries=list(role_def.default_web_queries),
                 )
@@ -180,6 +185,7 @@ def _derive_specialized_roles(
                     ),
                     specialization_tags=["task-fragment"],
                     default_terminal_commands=["ls -la"],
+                    terminal_command_modes={},
                     default_python_snippets=[
                         "from pathlib import Path\n"
                         "p=Path('ai_art/runtime')\n"
@@ -291,6 +297,11 @@ def _to_role_definition(data: dict, strict: bool, source: str) -> RoleDefinition
         for field_name in ("responsibilities", "tags", "keywords"):
             if not isinstance(data.get(field_name), list):
                 raise ValueError(f"Field '{field_name}' must be list in ({source})")
+        commands_value = data.get("default_terminal_commands", [])
+        if not isinstance(commands_value, list):
+            raise ValueError(f"Field 'default_terminal_commands' must be list in ({source})")
+
+    parsed_commands, parsed_modes = _parse_terminal_commands(data.get("default_terminal_commands", []), strict, source)
 
     return RoleDefinition(
         slug=str(data.get("slug", data.get("name", "role"))),
@@ -302,10 +313,41 @@ def _to_role_definition(data: dict, strict: bool, source: str) -> RoleDefinition
         responsibilities=[str(item) for item in data.get("responsibilities", [])],
         tags=[str(item) for item in data.get("tags", [])],
         keywords=[str(item).lower() for item in data.get("keywords", [])],
-        default_terminal_commands=[str(item) for item in data.get("default_terminal_commands", [])],
+        default_terminal_commands=parsed_commands,
+        terminal_command_modes=parsed_modes,
         default_python_snippets=[str(item) for item in data.get("default_python_snippets", [])],
         default_web_queries=[str(item) for item in data.get("default_web_queries", [])],
     )
+
+
+def _parse_terminal_commands(raw: object, strict: bool, source: str) -> tuple[list[str], dict[str, str]]:
+    if not isinstance(raw, list):
+        return [], {}
+    commands: list[str] = []
+    modes: dict[str, str] = {}
+    for idx, item in enumerate(raw):
+        if isinstance(item, str):
+            command = item.strip()
+            if command:
+                commands.append(command)
+            continue
+        if isinstance(item, dict):
+            command = str(item.get("command", "")).strip()
+            if not command:
+                if strict:
+                    raise ValueError(f"default_terminal_commands[{idx}] missing command in ({source})")
+                continue
+            mode = str(item.get("interactive_mode", "non-interactive")).strip().lower()
+            if mode not in {"interactive", "non-interactive"}:
+                if strict:
+                    raise ValueError(f"Invalid interactive_mode in ({source}): {mode}")
+                mode = "non-interactive"
+            commands.append(command)
+            modes[command] = mode
+            continue
+        if strict:
+            raise ValueError(f"default_terminal_commands[{idx}] has invalid type in ({source})")
+    return commands, modes
 
 
 def _fallback_base_roles(goal: str) -> list[AgentRole]:
@@ -368,6 +410,7 @@ def _fallback_base_roles(goal: str) -> list[AgentRole]:
                 responsibilities=responsibilities,
                 specialization_tags=tags,
                 default_terminal_commands=commands,
+                terminal_command_modes={},
                 default_python_snippets=snippets,
                 default_web_queries=queries,
             )

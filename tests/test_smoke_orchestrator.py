@@ -16,3 +16,4 @@ def test_orchestrator_smoke(tmp_path: Path) -> None:
     assert (tmp_path / "ai_art" / "state.json").exists()
     assert (tmp_path / "ai_art" / "runtime" / "events.jsonl").exists()
     assert (tmp_path / "ai_art" / "specs" / "effective_roles_catalog.json").exists()
+    assert (tmp_path / "ai_art" / "specs" / "analyst_initial_assignment.md").exists()

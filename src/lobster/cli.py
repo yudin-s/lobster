@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
+from lobster.agent_runtime import AgentRuntime
+from lobster.docker_exec import DockerCommandExecutor
+from lobster.events import EventLogger
 from lobster.orchestrator import LocalOrchestrator, OrchestratorConfig
 from lobster.raci import validate_role_catalog_files
+from lobster.security import ExecutionPolicy
 from lobster.settings import default_settings_path, load_settings
 
 
@@ -24,6 +29,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--goal", required=False, default=None, help="Основная цель запуска")
     parser.add_argument("--workdir", required=False, default=None, help="Рабочая директория с артефактами")
+    parser.add_argument(
+        "--no-analyst-prepass",
+        action="store_true",
+        help="Отключить pre-run агента-аналитика",
+    )
+    parser.add_argument(
+        "--analyst-mode",
+        choices=["ultra-thinking", "standard"],
+        default=None,
+        help="Режим аналитика перед запуском оркестратора",
+    )
     parser.add_argument(
         "--docker-image",
         required=False,
@@ -113,6 +129,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Провалидировать роли (JSON/MD) и завершить выполнение",
     )
+    parser.add_argument(
+        "--resolve-input-request",
+        default=None,
+        help="ID pending input-request для повторного запуска команды с интерактивным вводом",
+    )
+    parser.add_argument(
+        "--input-text",
+        default=None,
+        help="Строка/кнопки интерактивного ввода для --resolve-input-request",
+    )
+    parser.add_argument(
+        "--input-file",
+        default=None,
+        help="Файл с интерактивным вводом для --resolve-input-request",
+    )
     return parser
 
 
@@ -132,8 +163,97 @@ def main() -> None:
         print("Role catalog validation: OK")
         return
 
-    goal = args.goal or settings.goal
     workdir_value = args.workdir or settings.paths.workdir
+    if args.resolve_input_request:
+        if not workdir_value:
+            raise SystemExit("Workdir is required for --resolve-input-request.")
+        input_text = args.input_text
+        if args.input_file:
+            input_text = Path(args.input_file).expanduser().resolve().read_text(encoding="utf-8")
+        if input_text is None:
+            raise SystemExit("Provide --input-text or --input-file with --resolve-input-request.")
+
+        unrestricted_in_docker = (
+            False if args.restricted_in_docker else settings.policy.unrestricted_in_docker
+        )
+        allow_patterns = args.allow_command_pattern
+        if allow_patterns is None:
+            allow_patterns = list(settings.policy.allow_command_patterns or [])
+        deny_patterns = args.deny_command_pattern
+        if deny_patterns is None:
+            deny_patterns = list(settings.policy.deny_command_patterns or [])
+        allow_python = True if args.allow_python else settings.policy.allow_python
+        python_allow_patterns = args.python_allow_pattern
+        if python_allow_patterns is None:
+            python_allow_patterns = list(settings.policy.python_allow_patterns or [])
+        python_deny_patterns = args.python_deny_pattern
+        if python_deny_patterns is None:
+            python_deny_patterns = list(settings.policy.python_deny_patterns or [])
+
+        command_timeout_sec = args.command_timeout_sec
+        if command_timeout_sec is None:
+            command_timeout_sec = settings.runtime.command_timeout_sec
+
+        docker_image = args.docker_image if args.docker_image is not None else settings.runtime.docker_image
+        docker_cpus = args.docker_cpus if args.docker_cpus is not None else settings.runtime.docker_cpus
+        docker_memory = args.docker_memory if args.docker_memory is not None else settings.runtime.docker_memory
+        docker_pids_limit = args.docker_pids_limit
+        if docker_pids_limit is None:
+            docker_pids_limit = settings.runtime.docker_pids_limit
+        docker_network = args.docker_network if args.docker_network is not None else settings.runtime.docker_network
+        docker_read_only = True if args.docker_read_only else settings.runtime.docker_read_only
+        docker_user = args.docker_user if args.docker_user is not None else settings.runtime.docker_user
+        docker_cap_drop_all = False if args.docker_keep_caps else settings.runtime.docker_cap_drop_all
+
+        profile = args.profile
+        if profile == "ci":
+            unrestricted_in_docker = False
+            allow_python = False
+            command_timeout_sec = min(command_timeout_sec, 30)
+            docker_network = "none"
+            docker_cap_drop_all = True
+        elif profile == "strict":
+            unrestricted_in_docker = False
+            allow_python = False
+            command_timeout_sec = min(command_timeout_sec, 30)
+            docker_network = docker_network or "none"
+            docker_read_only = True
+            docker_cap_drop_all = True
+
+        workdir = Path(workdir_value).expanduser().resolve()
+        executor = DockerCommandExecutor(
+            workdir,
+            image=docker_image,
+            timeout_sec=max(1, int(command_timeout_sec)),
+            docker_cpus=str(docker_cpus) if docker_cpus else None,
+            docker_memory=str(docker_memory) if docker_memory else None,
+            docker_pids_limit=int(docker_pids_limit) if docker_pids_limit is not None else None,
+            docker_network=str(docker_network) if docker_network else None,
+            docker_read_only=docker_read_only,
+            docker_user=str(docker_user) if docker_user else None,
+            docker_cap_drop_all=docker_cap_drop_all,
+        )
+        policy = ExecutionPolicy(
+            unrestricted_in_docker=unrestricted_in_docker,
+            terminal_allow_patterns=list(allow_patterns),
+            terminal_deny_patterns=list(deny_patterns) if deny_patterns else ExecutionPolicy().terminal_deny_patterns,
+            allow_python=allow_python,
+            python_allow_patterns=list(python_allow_patterns),
+            python_deny_patterns=list(python_deny_patterns) if python_deny_patterns else ExecutionPolicy().python_deny_patterns,
+        )
+        runtime = AgentRuntime(
+            ai_art_dir=workdir / "ai_art",
+            output_dir=workdir / "output",
+            executor=executor,
+            policy=policy,
+            event_logger=EventLogger(workdir / "ai_art" / "runtime" / "events.jsonl", "input-resolver"),
+            report_max_bytes=settings.runtime.runtime_report_max_bytes,
+        )
+        result = runtime.resolve_input_request(args.resolve_input_request, input_text)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+
+    goal = args.goal or settings.goal
     if not goal:
         raise SystemExit("Goal is required. Set --goal or 'goal' in settings YAML.")
     if not workdir_value:
@@ -144,6 +264,8 @@ def main() -> None:
         hardlink_values = settings.paths.hardlink_sources or []
 
     docker_image = args.docker_image if args.docker_image is not None else settings.runtime.docker_image
+    analyst_enabled = False if args.no_analyst_prepass else settings.analyst.enabled
+    analyst_mode = args.analyst_mode or settings.analyst.mode
     execute_agent_actions = (
         False if args.no_agent_actions else settings.runtime.execute_agent_actions
     )
@@ -193,6 +315,7 @@ def main() -> None:
     if profile == "dev":
         pass
     elif profile == "ci":
+        analyst_enabled = False
         execute_agent_actions = False
         unrestricted_in_docker = False
         allow_python = False
@@ -231,6 +354,8 @@ def main() -> None:
         docker_cap_drop_all=docker_cap_drop_all,
         runtime_report_max_bytes=max(4096, int(runtime_report_max_bytes)),
         memory_max_bytes=max(4096, int(memory_max_bytes)),
+        analyst_enabled=analyst_enabled,
+        analyst_mode=analyst_mode,
     )
     report = LocalOrchestrator(config).run()
     print(f"Run complete. Report: {report}")

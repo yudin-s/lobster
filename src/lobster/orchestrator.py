@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from lobster.analyst import AnalystAgent
 from lobster.agent_runtime import AgentRuntime
 from lobster.bmad import BmadStore
 from lobster.docker_exec import DockerCommandExecutor
@@ -44,6 +45,8 @@ class OrchestratorConfig:
     docker_cap_drop_all: bool = True
     runtime_report_max_bytes: int = 262_144
     memory_max_bytes: int = 262_144
+    analyst_enabled: bool = True
+    analyst_mode: str = "ultra-thinking"
 
 
 class LocalOrchestrator:
@@ -67,6 +70,7 @@ class LocalOrchestrator:
             max_markdown_bytes=config.memory_max_bytes,
         )
         self.bmad = BmadStore(self.ai_art_dir)
+        self.analyst = AnalystAgent(mode=config.analyst_mode)
         self.executor = DockerCommandExecutor(
             config.workdir,
             image=config.docker_image,
@@ -105,12 +109,30 @@ class LocalOrchestrator:
     def run(self) -> Path:
         self.event_logger.emit("run_started", goal=self.config.goal, workdir=str(self.config.workdir))
         existing_artifacts = list(self.preexisting_artifacts)
+        effective_goal = self.config.goal
+        analyst_file: Path | None = None
+
+        if self.config.analyst_enabled:
+            analyst_result = self.analyst.build_initial_assignment(self.config.goal, existing_artifacts)
+            effective_goal = analyst_result.refined_goal
+            analyst_file = self.bmad.write_analyst_assignment(analyst_result.assignment_markdown)
+            self.memory.append_markdown_memory(
+                section_title="analyst-initial-assignment",
+                content=analyst_result.assignment_markdown[:4000],
+            )
+            self.event_logger.emit(
+                "analyst_assignment_created",
+                mode=self.config.analyst_mode,
+                file=str(analyst_file),
+            )
+
         session = SessionContext(
-            goal=self.config.goal,
+            goal=effective_goal,
             workdir=str(self.config.workdir),
             ai_art_dir=str(self.ai_art_dir),
             output_dir=str(self.output_dir),
             existing_artifacts=existing_artifacts,
+            metadata={"original_goal": self.config.goal, "analyst_enabled": self.config.analyst_enabled},
         )
 
         if existing_artifacts:
@@ -133,6 +155,7 @@ class LocalOrchestrator:
                         "purpose": item.purpose,
                         "tags": item.tags,
                         "keywords": item.keywords,
+                        "terminal_command_modes": item.terminal_command_modes,
                     }
                     for item in role_defs
                 ],
@@ -140,7 +163,7 @@ class LocalOrchestrator:
         )
 
         roles = derive_roles_from_goal(
-            self.config.goal,
+            effective_goal,
             existing_artifacts,
             roles_json_path=self.config.roles_json_path,
             roles_md_path=self.config.roles_md_path,
@@ -148,7 +171,7 @@ class LocalOrchestrator:
         self.bmad.write_context_spec(session, roles)
 
         for idx, role in enumerate(roles):
-            task = build_fma_a3_task(self.config.goal, role, idx)
+            task = build_fma_a3_task(effective_goal, role, idx)
             self.bmad.write_task_spec(task, idx + 1)
             self.memory.append_markdown_memory(
                 section_title=f"task:{task.owner}:{idx + 1}",
@@ -161,7 +184,7 @@ class LocalOrchestrator:
                 ),
             )
             if self.config.execute_agent_actions:
-                self.runtime.execute_role_actions(role, self.config.goal)
+                self.runtime.execute_role_actions(role, effective_goal)
 
         mem0_status = self.memory.try_mem0_store(
             messages=[
@@ -171,7 +194,7 @@ class LocalOrchestrator:
                 },
                 {
                     "role": "user",
-                    "content": self.config.goal,
+                    "content": effective_goal,
                 },
             ]
         )
@@ -183,10 +206,14 @@ class LocalOrchestrator:
                 [
                     "# Run Report",
                     "",
-                    f"- Goal: {self.config.goal}",
+                    f"- Original goal: {self.config.goal}",
+                    f"- Effective goal: {effective_goal}",
                     f"- Workdir: {self.config.workdir}",
                     f"- Existing artifacts: {len(existing_artifacts)}",
                     f"- Roles created: {len(roles)}",
+                    f"- Analyst enabled: {self.config.analyst_enabled}",
+                    f"- Analyst mode: {self.config.analyst_mode}",
+                    f"- Analyst file: {analyst_file if analyst_file else 'disabled'}",
                     f"- Mem0 status: {mem0_status}",
                     f"- Command rc: {health.returncode}",
                     "",
@@ -209,7 +236,13 @@ class LocalOrchestrator:
             json.dumps(
                 {
                     "session_id": self.session_id,
-                    "goal": self.config.goal,
+                    "goal": effective_goal,
+                    "original_goal": self.config.goal,
+                    "analyst": {
+                        "enabled": self.config.analyst_enabled,
+                        "mode": self.config.analyst_mode,
+                        "file": str(analyst_file) if analyst_file else None,
+                    },
                     "workdir": str(self.config.workdir),
                     "existing_artifacts": existing_artifacts,
                     "roles": [
@@ -220,6 +253,7 @@ class LocalOrchestrator:
                             "assignment": role.assignment,
                             "specialization_tags": role.specialization_tags,
                             "default_terminal_commands": role.default_terminal_commands,
+                            "terminal_command_modes": role.terminal_command_modes,
                             "default_python_snippets_count": len(role.default_python_snippets),
                         }
                         for role in roles

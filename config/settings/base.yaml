@@ -44,3 +44,7 @@ policy:
     - "\\beval\\("
     - "\\bexec\\("
     - "__import__\\("
+
+analyst:
+  enabled: true
+  mode: "ultra-thinking"

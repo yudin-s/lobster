@@ -46,12 +46,19 @@ class PolicySettings:
 
 
 @dataclass(slots=True)
+class AnalystSettings:
+    enabled: bool = True
+    mode: str = "ultra-thinking"
+
+
+@dataclass(slots=True)
 class AppSettings:
     goal: str | None = None
     paths: PathsSettings = field(default_factory=PathsSettings)
     catalog: CatalogSettings = field(default_factory=CatalogSettings)
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
     policy: PolicySettings = field(default_factory=PolicySettings)
+    analyst: AnalystSettings = field(default_factory=AnalystSettings)
 
 
 def default_settings_path() -> Path:
@@ -142,6 +149,7 @@ def _from_dict(payload: dict[str, Any]) -> AppSettings:
     catalog_data = _as_dict(payload.get("catalog"))
     runtime_data = _as_dict(payload.get("runtime"))
     policy_data = _as_dict(payload.get("policy"))
+    analyst_data = _as_dict(payload.get("analyst"))
 
     app = AppSettings(
         goal=_as_str_or_none(payload.get("goal")),
@@ -180,6 +188,10 @@ def _from_dict(payload: dict[str, Any]) -> AppSettings:
             allow_python=bool(policy_data.get("allow_python", False)),
             python_allow_patterns=_as_list_str(policy_data.get("python_allow_patterns")),
             python_deny_patterns=_as_list_str(policy_data.get("python_deny_patterns")),
+        ),
+        analyst=AnalystSettings(
+            enabled=bool(analyst_data.get("enabled", True)),
+            mode=_as_str_or_none(analyst_data.get("mode")) or "ultra-thinking",
         ),
     )
     return app

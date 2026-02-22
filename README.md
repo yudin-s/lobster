@@ -61,17 +61,21 @@ lobster-orchestrator --goal "Собрать MVP backend" --workdir /absolute/pat
 
 ## Что делает система
 
-1. Создаёт структуру `workdir/ai_art` и `workdir/output`
-2. При повторном запуске анализирует содержимое `ai_art`
-3. Формирует RACI-роли и узкоспециализированных агентов динамически под цель
-4. Генерирует индивидуальные `assignment` и `system_prompt` для каждого агента
-5. Создаёт BMAD-спеки и общий контекст в markdown
-6. Сохраняет память в markdown + Mem0 (если установлен)
-7. Создаёт задачи в формате FMA + A3
-8. Выполняет команды через Docker-контейнер с примонтированным `workdir`
-9. Экспортирует merged-каталог ролей в `ai_art/specs/effective_roles_catalog.{json,md}`
-10. Выполняет действия агентов: terminal-команды и Python-сниппеты (по каталогу ролей)
-11. Выполняет веб-поиск для агентов и сохраняет результаты в `ai_art/runtime/web_search/*`
+1. Запускает pre-run агента-аналитика и формирует initial assignment v1 из внешнего `goal`
+2. Создаёт структуру `workdir/ai_art` и `workdir/output`
+3. При повторном запуске анализирует содержимое `ai_art`
+4. Формирует RACI-роли и узкоспециализированных агентов динамически под цель
+5. Генерирует индивидуальные `assignment` и `system_prompt` для каждого агента
+6. Создаёт BMAD-спеки и общий контекст в markdown
+7. Сохраняет память в markdown + Mem0 (если установлен)
+8. Создаёт задачи в формате FMA + A3
+9. Выполняет команды через Docker-контейнер с примонтированным `workdir`
+10. Экспортирует merged-каталог ролей в `ai_art/specs/effective_roles_catalog.{json,md}`
+11. Выполняет действия агентов: terminal-команды и Python-сниппеты (по каталогу ролей)
+12. Выполняет веб-поиск для агентов и сохраняет результаты в `ai_art/runtime/web_search/*`
+
+Артефакт аналитика:
+- `ai_art/specs/analyst_initial_assignment.md`
 
 ## Каталог ролей (MD/JSON)
 
@@ -84,6 +88,17 @@ CLI-переопределения:
 lobster-orchestrator --goal "..." --workdir /tmp/lobster-work --roles-json /path/roles.json --roles-md /path/roles.md
 ```
 
+Для terminal-команд роли можно задавать интерактивный режим:
+
+```json
+{
+	"default_terminal_commands": [
+		"ls -la",
+		{"command": "python manage.py createsuperuser", "interactive_mode": "interactive"}
+	]
+}
+```
+
 Явно указать YAML-файл настроек:
 
 ```bash
@@ -94,6 +109,12 @@ lobster-orchestrator --settings /path/to/settings.yaml
 
 ```bash
 lobster-orchestrator --goal "..." --workdir /tmp/lobster-work --no-agent-actions
+```
+
+Отключить pre-run аналитика:
+
+```bash
+lobster-orchestrator --goal "..." --workdir /tmp/lobster-work --no-analyst-prepass
 ```
 
 Профили запуска:
@@ -123,6 +144,15 @@ lobster-orchestrator --validate-catalog --roles-json ./config/roles_catalog.json
 - Таймаут команд: `--command-timeout-sec`
 - Docker лимиты: `--docker-cpus`, `--docker-memory`, `--docker-pids-limit`, `--docker-network`
 - Hardening Docker: `--docker-read-only`, `--docker-user`, `--docker-keep-caps`
+
+Интерактивные команды (когда процесс ждёт ввод):
+
+- При таймауте создаётся `ai_art/runtime/input_requests/<request_id>.json` с накопленным выводом.
+- Повторный запуск с вводом:
+
+```bash
+lobster-orchestrator --workdir /tmp/lobster-work --resolve-input-request <request_id> --input-text "y\n"
+```
 
 ## Проверки качества
 

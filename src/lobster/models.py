@@ -21,6 +21,7 @@ class AgentRole:
     system_prompt: str
     specialization_tags: list[str] = field(default_factory=list)
     default_terminal_commands: list[str] = field(default_factory=list)
+    terminal_command_modes: dict[str, str] = field(default_factory=dict)
     default_python_snippets: list[str] = field(default_factory=list)
     default_web_queries: list[str] = field(default_factory=list)
 

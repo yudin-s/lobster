@@ -122,6 +122,8 @@ class AgentRuntime:
         self._emit("role_actions_started", role=role.name, docker_mode=docker_mode)
 
         for command in role.default_terminal_commands:
+            command_mode = role.terminal_command_modes.get(command, "non-interactive")
+            non_interactive = command_mode != "interactive"
             if not self.policy.is_terminal_allowed(command, docker_mode=docker_mode):
                 self._emit("terminal_blocked", role=role.name, command=command)
                 records.append(
@@ -135,7 +137,7 @@ class AgentRuntime:
                 )
                 continue
             started = time.monotonic()
-            res = self.executor.run(command, non_interactive=True)
+            res = self.executor.run(command, non_interactive=non_interactive)
             duration_ms = int((time.monotonic() - started) * 1000)
             self._emit("terminal_executed", role=role.name, command=command, returncode=res.returncode)
             needs_input = res.returncode == 124 and "interactive-input-required" in ((res.stderr or "").lower())

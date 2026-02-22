@@ -95,11 +95,14 @@ lobster-orchestrator --validate-catalog --roles-json ./config/roles_catalog.json
 
 ## Результаты запуска
 
-- Артефакты процесса: `/tmp/lobster-work/ai_art`
-- Результаты и отчёты: `/tmp/lobster-work/output`
-- Runtime действий агентов: `/tmp/lobster-work/output/agent_runtime_report.md`
+- Initial assignment аналитика: `/tmp/lobster-work/ai_art/specs/analyst_initial_assignment.md`
 - Merged-каталог ролей: `/tmp/lobster-work/ai_art/specs/effective_roles_catalog.json`
-- Веб-поиск агентов: `/tmp/lobster-work/ai_art/runtime/web_search/*.md`
+
+## Analyst pre-run
+
+- По умолчанию перед оркестратором запускается агент-аналитик (режим `ultra-thinking`).
+- Он получает внешний `goal` и формирует первую версию задания для оркестратора.
+- Отключение: `--no-analyst-prepass`.
 
 ## Политика выполнения команд
 
@@ -113,6 +116,23 @@ lobster-orchestrator --validate-catalog --roles-json ./config/roles_catalog.json
 - Таймаут команд: `--command-timeout-sec`
 - Docker ресурсы: `--docker-cpus`, `--docker-memory`, `--docker-pids-limit`
 - Docker hardening: `--docker-network none`, `--docker-read-only`, `--docker-user`
+
+## Разбор интерактивных команд
+
+Если команда зависла и ждёт ввод, рантайм сохраняет запрос в:
+- `ai_art/runtime/input_requests/<request_id>.json`
+
+Повторный запуск команды с вводом:
+
+```bash
+lobster-orchestrator --workdir /tmp/lobster-work --resolve-input-request <request_id> --input-text "y\n"
+```
+
+Альтернатива через файл:
+
+```bash
+lobster-orchestrator --workdir /tmp/lobster-work --resolve-input-request <request_id> --input-file ./input.txt
+```
 
 ## Локальные проверки качества
 

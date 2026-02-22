@@ -16,3 +16,7 @@ runtime:
 policy:
   unrestricted_in_docker: false
   allow_python: false
+
+analyst:
+  enabled: false
+  mode: "standard"

@@ -36,3 +36,7 @@ policy:
   # Для полного цикла разрешаем Python, но с deny-ограничениями из base
   allow_python: true
   python_allow_patterns: []
+
+analyst:
+  enabled: true
+  mode: "ultra-thinking"
