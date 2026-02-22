@@ -56,12 +56,22 @@ class AgentRuntime:
             res = self.executor.run(command)
             duration_ms = int((time.monotonic() - started) * 1000)
             self._emit("terminal_executed", role=role.name, command=command, returncode=res.returncode)
+            needs_input = res.returncode == 124 and "interactive-input-required" in ((res.stderr or "").lower())
+            if needs_input:
+                self._emit("terminal_input_requested", role=role.name, command=command)
             records.append(
                 {
                     "type": "terminal",
                     "command": command,
                     "duration_ms": duration_ms,
                     "returncode": res.returncode,
+                    "needs_input": needs_input,
+                    "agent_follow_up": (
+                        "Команда могла ожидать интерактивный ввод; используйте stdout/stderr и передайте требуемые "
+                        "кнопки/строки для повторного запуска."
+                        if needs_input
+                        else ""
+                    ),
                     "stdout": (res.stdout or "").strip()[:4000],
                     "stderr": (res.stderr or "").strip()[:4000],
                 }
@@ -183,6 +193,10 @@ class AgentRuntime:
                 lines.append(f"  - query: {rec['query']}")
             if rec.get("stderr"):
                 lines.append(f"  - stderr: {rec['stderr'][:300]}")
+            if rec.get("needs_input"):
+                lines.append("  - needs_input: true")
+                if rec.get("agent_follow_up"):
+                    lines.append(f"  - follow_up: {rec['agent_follow_up']}")
             if rec.get("error"):
                 lines.append(f"  - error: {rec['error'][:300]}")
         lines.append("")

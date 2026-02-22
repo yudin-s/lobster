@@ -20,6 +20,44 @@ class DockerCommandExecutor:
     docker_user: str | None = None
     docker_cap_drop_all: bool = True
 
+    @staticmethod
+    def _normalize_output(value: str | bytes | None) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="ignore")
+        return value
+
+    def _run_with_timeout(
+        self,
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                args,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=self.timeout_sec,
+                cwd=cwd,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stdout = self._normalize_output(exc.stdout)
+            stderr = self._normalize_output(exc.stderr)
+            guidance = (
+                "interactive-input-required: command exceeded timeout and may be waiting for input. "
+                "Use captured stdout/stderr to decide which keys/strings to send and rerun the command."
+            )
+            merged_stderr = "\n".join(part for part in [stderr.strip(), guidance] if part)
+            return subprocess.CompletedProcess(
+                args=args,
+                returncode=124,
+                stdout=stdout,
+                stderr=merged_stderr,
+            )
+
     def _docker_base_cmd(self) -> list[str]:
         docker_cmd = [
             "docker",
@@ -49,39 +87,13 @@ class DockerCommandExecutor:
     def run(self, command: str) -> subprocess.CompletedProcess[str]:
         if self.image:
             docker_cmd = self._docker_base_cmd() + [self.image, "sh", "-lc", command]
-            return subprocess.run(
-                docker_cmd,
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=self.timeout_sec,
-            )
+            return self._run_with_timeout(docker_cmd)
 
-        return subprocess.run(
-            ["sh", "-lc", command],
-            text=True,
-            capture_output=True,
-            check=False,
-            cwd=self.workdir,
-            timeout=self.timeout_sec,
-        )
+        return self._run_with_timeout(["sh", "-lc", command], cwd=self.workdir)
 
     def run_python(self, code: str) -> subprocess.CompletedProcess[str]:
         if self.image:
             docker_cmd = self._docker_base_cmd() + [self.image, "python3", "-c", code]
-            return subprocess.run(
-                docker_cmd,
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=self.timeout_sec,
-            )
+            return self._run_with_timeout(docker_cmd)
 
-        return subprocess.run(
-            ["python3", "-c", code],
-            text=True,
-            capture_output=True,
-            check=False,
-            cwd=self.workdir,
-            timeout=self.timeout_sec,
-        )
+        return self._run_with_timeout(["python3", "-c", code], cwd=self.workdir)
