@@ -79,3 +79,23 @@ def test_timeout_returns_interactive_input_guidance(monkeypatch) -> None:
     assert result.returncode == 124
     assert "Prompt: enter value" in (result.stdout or "")
     assert "interactive-input-required" in (result.stderr or "")
+
+
+def test_prompt_detection_flags_interactive_without_timeout(monkeypatch) -> None:
+    def fake_run(cmd, **kwargs):
+        class Result:
+            args = cmd
+            returncode = 1
+            stdout = "Password:"
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    executor = DockerCommandExecutor(workdir=Path("/tmp"), timeout_sec=10)
+    result = executor.run("sudo something", non_interactive=True)
+
+    assert result.returncode == 124
+    assert "Password:" in (result.stdout or "")
+    assert "interactive-input-required" in (result.stderr or "")

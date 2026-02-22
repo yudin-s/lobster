@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,16 +24,97 @@ class AgentRuntime:
     event_logger: EventLogger | None = None
     report_max_bytes: int = 262_144
     runtime_dir: Path = field(init=False)
+    input_requests_dir: Path = field(init=False)
     searcher: WebSearcher = field(init=False)
 
     def __post_init__(self) -> None:
         self.runtime_dir = self.ai_art_dir / "runtime"
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.input_requests_dir = self.runtime_dir / "input_requests"
+        self.input_requests_dir.mkdir(parents=True, exist_ok=True)
         self.searcher = WebSearcher(cache_dir=self.runtime_dir / "web_search" / "cache")
 
     def _emit(self, event: str, **payload: object) -> None:
         if self.event_logger:
             self.event_logger.emit(event, **payload)
+
+    def _create_input_request(self, role_name: str, command: str, stdout: str, stderr: str) -> str:
+        request_id = str(uuid.uuid4())
+        payload = {
+            "request_id": request_id,
+            "status": "pending",
+            "role": role_name,
+            "command": command,
+            "prompt_stdout": stdout[:4000],
+            "prompt_stderr": stderr[:4000],
+            "created_at": time.time(),
+            "attempts": [],
+        }
+        request_file = self.input_requests_dir / f"{request_id}.json"
+        request_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return request_id
+
+    def resolve_input_request(self, request_id: str, input_text: str) -> dict:
+        request_file = self.input_requests_dir / f"{request_id}.json"
+        if not request_file.exists():
+            raise FileNotFoundError(f"Input request not found: {request_id}")
+
+        payload = json.loads(request_file.read_text(encoding="utf-8"))
+        if payload.get("status") != "pending":
+            raise ValueError(f"Input request is not pending: {request_id}")
+
+        command = str(payload.get("command", ""))
+        role_name = str(payload.get("role", "interactive-role"))
+        docker_mode = self.executor.image is not None
+        if not self.policy.is_terminal_allowed(command, docker_mode=docker_mode):
+            blocked = {
+                "type": "terminal",
+                "command": command,
+                "returncode": 126,
+                "stdout": "",
+                "stderr": "blocked-by-policy",
+            }
+            payload["status"] = "blocked"
+            payload.setdefault("attempts", []).append(blocked)
+            request_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._append_runtime_report(f"{role_name}:input:{request_id}", [blocked])
+            self._emit("terminal_input_blocked", role=role_name, request_id=request_id)
+            return {"request_id": request_id, "status": "blocked", "result": blocked}
+
+        started = time.monotonic()
+        res = self.executor.run_with_input(command, input_text)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        still_needs_input = res.returncode == 124 and "interactive-input-required" in ((res.stderr or "").lower())
+        result = {
+            "type": "terminal",
+            "command": command,
+            "duration_ms": duration_ms,
+            "returncode": res.returncode,
+            "needs_input": still_needs_input,
+            "stdout": (res.stdout or "").strip()[:4000],
+            "stderr": (res.stderr or "").strip()[:4000],
+        }
+
+        payload.setdefault("attempts", []).append(result)
+        payload["status"] = "pending" if still_needs_input else "resolved"
+        payload["resolved_at"] = time.time()
+        request_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        self._append_runtime_report(f"{role_name}:input:{request_id}", [result])
+        self._emit(
+            "terminal_input_resolved",
+            role=role_name,
+            request_id=request_id,
+            returncode=res.returncode,
+            needs_input=still_needs_input,
+        )
+        return {
+            "request_id": request_id,
+            "status": payload["status"],
+            "result": result,
+            "request_file": str(request_file),
+        }
 
     def execute_role_actions(self, role: AgentRole, goal: str) -> dict:
         records: list[dict] = []
@@ -53,11 +135,18 @@ class AgentRuntime:
                 )
                 continue
             started = time.monotonic()
-            res = self.executor.run(command)
+            res = self.executor.run(command, non_interactive=True)
             duration_ms = int((time.monotonic() - started) * 1000)
             self._emit("terminal_executed", role=role.name, command=command, returncode=res.returncode)
             needs_input = res.returncode == 124 and "interactive-input-required" in ((res.stderr or "").lower())
+            request_id = ""
             if needs_input:
+                request_id = self._create_input_request(
+                    role_name=role.name,
+                    command=command,
+                    stdout=(res.stdout or ""),
+                    stderr=(res.stderr or ""),
+                )
                 self._emit("terminal_input_requested", role=role.name, command=command)
             records.append(
                 {
@@ -66,9 +155,10 @@ class AgentRuntime:
                     "duration_ms": duration_ms,
                     "returncode": res.returncode,
                     "needs_input": needs_input,
+                    "input_request_id": request_id,
                     "agent_follow_up": (
-                        "Команда могла ожидать интерактивный ввод; используйте stdout/stderr и передайте требуемые "
-                        "кнопки/строки для повторного запуска."
+                        "Команда потребовала интерактивный ввод; используйте stdout/stderr и передайте требуемые "
+                        f"кнопки/строки для повторного запуска (request_id={request_id})."
                         if needs_input
                         else ""
                     ),
@@ -195,6 +285,8 @@ class AgentRuntime:
                 lines.append(f"  - stderr: {rec['stderr'][:300]}")
             if rec.get("needs_input"):
                 lines.append("  - needs_input: true")
+                if rec.get("input_request_id"):
+                    lines.append(f"  - input_request_id: {rec['input_request_id']}")
                 if rec.get("agent_follow_up"):
                     lines.append(f"  - follow_up: {rec['agent_follow_up']}")
             if rec.get("error"):
