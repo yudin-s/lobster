@@ -1,0 +1,130 @@
+# Runbook
+
+## Установка
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+## Запуск без Docker
+
+```bash
+lobster-orchestrator
+```
+
+Конфиг по умолчанию: `config/settings.yaml`.
+
+## Запуск с конкретным YAML
+
+```bash
+lobster-orchestrator --settings ./config/settings.yaml
+```
+
+Профильные настройки вынесены в отдельные YAML:
+- `config/settings/dev.yaml`
+- `config/settings/ci.yaml`
+- `config/settings/strict.yaml`
+- `config/settings/test.yaml`
+- `config/settings/full_llm_docker.yaml`
+
+Можно запускать напрямую:
+
+```bash
+lobster-orchestrator --settings ./config/settings/ci.yaml
+```
+
+Файлы поддерживают `extends` (наследование настроек от `base.yaml`).
+
+## Готовые профили запуска
+
+Тестовый прогон (быстро, без выполнения agent actions):
+
+```bash
+lobster-orchestrator --settings ./config/settings/test.yaml
+```
+
+Полноценный прогон (Docker-агенты + реальная LLM модель):
+
+```bash
+lobster-orchestrator --settings ./config/settings/full_llm_docker.yaml
+```
+
+Для реальной LLM модели задайте переменные окружения/endpoint вашего модельного рантайма перед запуском.
+
+## Запуск с Docker
+
+```bash
+lobster-orchestrator --goal "Собрать MVP backend" --workdir /tmp/lobster-work --docker-image python:3.11-slim
+```
+
+## Профили запуска
+
+```bash
+lobster-orchestrator --profile dev
+lobster-orchestrator --profile ci --goal "..." --workdir /tmp/lobster-work
+lobster-orchestrator --profile strict --goal "..." --workdir /tmp/lobster-work
+```
+
+- `dev`: базовый режим разработки.
+- `ci`: отключает agent actions и усиливает guardrails.
+- `strict`: максимальные ограничения выполнения (policy + read-only/network controls).
+
+## Подключение вспомогательных проектов (hardlink)
+
+```bash
+lobster-orchestrator --goal "Собрать MVP backend" --workdir /tmp/lobster-work --hardlink-source /path/to/shared-lib --hardlink-source /path/to/legacy-module
+```
+
+Подключенные ресурсы попадут в `workdir/linked_projects/*`.
+
+## Внешний каталог ролей
+
+```bash
+lobster-orchestrator --goal "..." --workdir /tmp/lobster-work --roles-json ./config/roles_catalog.json --roles-md ./config/roles_catalog.md
+```
+
+Если в markdown и json есть роль с одинаковым `slug`, используется markdown-версия.
+
+## Проверка каталога ролей
+
+```bash
+lobster-orchestrator --validate-catalog --roles-json ./config/roles_catalog.json --roles-md ./config/roles_catalog.md
+```
+
+## Результаты запуска
+
+- Артефакты процесса: `/tmp/lobster-work/ai_art`
+- Результаты и отчёты: `/tmp/lobster-work/output`
+- Runtime действий агентов: `/tmp/lobster-work/output/agent_runtime_report.md`
+- Merged-каталог ролей: `/tmp/lobster-work/ai_art/specs/effective_roles_catalog.json`
+- Веб-поиск агентов: `/tmp/lobster-work/ai_art/runtime/web_search/*.md`
+
+## Политика выполнения команд
+
+- По умолчанию policy-ограничения применяются и в Docker
+- Python-сниппеты по умолчанию запрещены; для включения используйте `--allow-python`
+- Для принудительного режима ограничений используйте `--restricted-in-docker`
+- Для настройки правил используйте `--allow-command-pattern` и `--deny-command-pattern`
+
+## Лимиты исполнения
+
+- Таймаут команд: `--command-timeout-sec`
+- Docker ресурсы: `--docker-cpus`, `--docker-memory`, `--docker-pids-limit`
+- Docker hardening: `--docker-network none`, `--docker-read-only`, `--docker-user`
+
+## Локальные проверки качества
+
+```bash
+pip install -e .[dev]
+pytest
+```
+
+CI workflow: `.github/workflows/ci.yml`.
+
+## Быстрое восстановление контекста
+
+1. Открыть [INDEX](INDEX.md)
+2. Проверить [Память](MEMORY.md)
+3. Проверить `ai_art/specs/INDEX.md` в `workdir`

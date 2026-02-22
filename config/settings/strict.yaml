@@ -1,0 +1,12 @@
+# Strict production-like profile
+extends: ./base.yaml
+
+runtime:
+  command_timeout_sec: 30
+  docker_network: "none"
+  docker_read_only: true
+  docker_cap_drop_all: true
+
+policy:
+  unrestricted_in_docker: false
+  allow_python: false

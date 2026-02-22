@@ -1,0 +1,3 @@
+# Default settings entrypoint.
+# Приоритет значений: CLI > выбранный settings YAML > базовые дефолты.
+extends: ./settings/dev.yaml

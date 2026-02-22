@@ -1,0 +1,11 @@
+# CI profile
+extends: ./base.yaml
+
+runtime:
+  execute_agent_actions: false
+  command_timeout_sec: 30
+  docker_network: "none"
+
+policy:
+  unrestricted_in_docker: false
+  allow_python: false

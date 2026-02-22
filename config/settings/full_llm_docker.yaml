@@ -1,0 +1,38 @@
+# Full profile: полноценный запуск с Docker-агентами и реальной LLM моделью
+# Важно: этот профиль описывает окружение для реальной модели.
+# Если LLM endpoint/ключи нужны рантайму модели, задайте их через env vars.
+extends: ./base.yaml
+
+goal: "Полноценный запуск multi-agent цикла с реальной LLM моделью"
+
+paths:
+  workdir: "/tmp/lobster-full-work"
+
+runtime:
+  # Docker для выполнения агентных команд/сниппетов
+  docker_image: "python:3.11-slim"
+  execute_agent_actions: true
+  command_timeout_sec: 180
+
+  # Ресурсы контейнера для длительного прогона
+  docker_cpus: "4.0"
+  docker_memory: "8g"
+  docker_pids_limit: 1024
+  docker_network: "bridge"
+  docker_read_only: false
+  docker_user: null
+  docker_cap_drop_all: true
+
+  # Бóльшие лимиты отчётов для длинных сессий
+  runtime_report_max_bytes: 1048576
+  memory_max_bytes: 1048576
+
+policy:
+  unrestricted_in_docker: false
+
+  # При необходимости можно сузить список разрешённых команд
+  allow_command_patterns: []
+
+  # Для полного цикла разрешаем Python, но с deny-ограничениями из base
+  allow_python: true
+  python_allow_patterns: []

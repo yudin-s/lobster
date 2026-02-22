@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "slug": "orchestrator",
+      "kind": "base",
+      "name": "orchestrator",
+      "raci": "A",
+      "purpose": "Управляет планированием, координацией и контрольными точками",
+      "assignment_template": "Собрать execution-план, назначить роли, снять блокеры и синхронизировать handoff между агентами.",
+      "responsibilities": [
+        "Поддерживает общий план",
+        "Решает конфликты между агентами",
+        "Контролирует качество артефактов"
+      ],
+      "tags": ["coordination", "governance"],
+      "default_terminal_commands": ["ls -la", "find ai_art -maxdepth 2 -type f | sort"],
+      "default_python_snippets": [],
+      "default_web_queries": ["multi-agent orchestration patterns", "RACI AI governance"],
+      "keywords": []
+    },
+    {
+      "slug": "planner",
+      "kind": "base",
+      "name": "planner",
+      "raci": "R",
+      "purpose": "Декомпозирует цель в BMAD-спеки и задачи",
+      "assignment_template": "Разбить цель на узкие задачи, задать DoD и зависимости в формате BMAD/FMA+A3.",
+      "responsibilities": [
+        "Создаёт backlog",
+        "Определяет зависимости",
+        "Подготавливает FMA+A3 карточки"
+      ],
+      "tags": ["planning", "bmad"],
+      "default_terminal_commands": ["find output -maxdepth 2 -type f | sort"],
+      "default_python_snippets": [],
+      "default_web_queries": ["BMAD methodology", "A3 problem solving"],
+      "keywords": []
+    },
+    {
+      "slug": "implementer",
+      "kind": "base",
+      "name": "implementer",
+      "raci": "R",
+      "purpose": "Реализует изменения в коде и скриптах",
+      "assignment_template": "Выполнить задачи реализации с минимально необходимым scope и сохранить артефакты в workdir.",
+      "responsibilities": [
+        "Вносит изменения в код",
+        "Подготавливает dev-артефакты"
+      ],
+      "tags": ["implementation"],
+      "default_terminal_commands": [],
+      "default_python_snippets": [
+        "from pathlib import Path\np=Path('ai_art/runtime')\np.mkdir(parents=True, exist_ok=True)\n(p/'implementer_note.txt').write_text('implementer touched runtime', encoding='utf-8')"
+      ],
+      "default_web_queries": ["python coding patterns"],
+      "keywords": []
+    },
+    {
+      "slug": "reviewer",
+      "kind": "base",
+      "name": "reviewer",
+      "raci": "C",
+      "purpose": "Проверяет качество, тестируемость и риски",
+      "assignment_template": "Провести критическое ревью решения и зафиксировать риски, дефекты и компромиссы.",
+      "responsibilities": [
+        "Проводит ревью решений",
+        "Анализирует риски и долг"
+      ],
+      "tags": ["quality", "risk"],
+      "keywords": []
+    },
+    {
+      "slug": "reporter",
+      "kind": "base",
+      "name": "reporter",
+      "raci": "I",
+      "purpose": "Готовит итоговые отчёты и состояние",
+      "assignment_template": "Собрать понятный статус прогресса, решения и открытые вопросы для следующей сессии.",
+      "responsibilities": [
+        "Формирует отчёты в output",
+        "Фиксирует прогресс по сессиям"
+      ],
+      "tags": ["reporting", "handoff"],
+      "keywords": []
+    },
+    {
+      "slug": "qa_validation",
+      "kind": "specialized",
+      "name": "specialist_qa_validation",
+      "raci": "R",
+      "purpose": "Узкая специализация на тестировании и верификации",
+      "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Учитывать приоритеты: qa, verification.",
+      "responsibilities": [
+        "Строит тест-план",
+        "Подтверждает регрессии и edge-cases"
+      ],
+      "tags": ["qa", "verification"],
+      "default_terminal_commands": ["python3 -m compileall src"],
+      "default_python_snippets": [],
+      "default_web_queries": ["python testing strategy"],
+      "keywords": ["test", "qa", "verify", "валид", "регресс"]
+    },
+    {
+      "slug": "release_ops",
+      "kind": "specialized",
+      "name": "specialist_release_ops",
+      "raci": "R",
+      "purpose": "Узкая специализация на релизе и операционном контуре",
+      "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Учитывать приоритеты: ops, release.",
+      "responsibilities": [
+        "Готовит путь выката",
+        "Проверяет эксплуатационные риски"
+      ],
+      "tags": ["ops", "release"],
+      "default_terminal_commands": ["pwd"],
+      "default_python_snippets": [],
+      "default_web_queries": ["docker deployment checklist"],
+      "keywords": ["deploy", "prod", "release", "infra", "k8s", "docker"]
+    },
+    {
+      "slug": "backend_api",
+      "kind": "specialized",
+      "name": "specialist_backend_api",
+      "raci": "R",
+      "purpose": "Узкая специализация на backend/API реализации",
+      "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Учитывать приоритеты: backend, api.",
+      "responsibilities": [
+        "Проектирует API-контракты",
+        "Реализует серверную бизнес-логику"
+      ],
+      "tags": ["backend", "api"],
+      "default_terminal_commands": ["ls -la src"],
+      "default_python_snippets": [
+        "from pathlib import Path\np=Path('ai_art/runtime')\np.mkdir(parents=True, exist_ok=True)\n(p/'backend_api_note.txt').write_text('backend specialist executed', encoding='utf-8')"
+      ],
+      "default_web_queries": ["REST API best practices", "FastAPI architecture"],
+      "keywords": ["backend", "api", "endpoint", "service", "fastapi", "flask"]
+    },
+    {
+      "slug": "frontend_ui",
+      "kind": "specialized",
+      "name": "specialist_frontend_ui",
+      "raci": "R",
+      "purpose": "Узкая специализация на UI/UX и клиентской части",
+      "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Учитывать приоритеты: frontend, ui.",
+      "responsibilities": [
+        "Проектирует интерфейсные потоки",
+        "Реализует клиентские сценарии"
+      ],
+      "tags": ["frontend", "ui"],
+      "keywords": ["frontend", "ui", "ux", "react", "vue", "layout"]
+    },
+    {
+      "slug": "data_memory",
+      "kind": "specialized",
+      "name": "specialist_data_memory",
+      "raci": "R",
+      "purpose": "Узкая специализация на данных и персистентной памяти",
+      "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Учитывать приоритеты: data, memory.",
+      "responsibilities": [
+        "Нормализует структуру памяти",
+        "Улучшает качество retrieval контекста"
+      ],
+      "tags": ["data", "memory"],
+      "keywords": ["data", "memory", "mem0", "rag", "context", "vector"]
+    },
+    {
+      "slug": "security_compliance",
+      "kind": "specialized",
+      "name": "specialist_security_compliance",
+      "raci": "R",
+      "purpose": "Узкая специализация на безопасности и соответствиях",
+      "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Учитывать приоритеты: security, compliance.",
+      "responsibilities": [
+        "Проводит threat-oriented обзор",
+        "Определяет защитные контрмеры"
+      ],
+      "tags": ["security", "compliance"],
+      "keywords": ["security", "auth", "oauth", "secret", "compliance", "audit"]
+    }
+  ]
+}

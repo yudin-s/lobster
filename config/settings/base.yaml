@@ -1,0 +1,46 @@
+# Base Lobster settings (shared defaults)
+goal: "Собрать backend api, покрыть тестами и подготовить deploy"
+
+paths:
+  workdir: "/tmp/lobster-work"
+  hardlink_sources: []
+
+catalog:
+  roles_json: "config/roles_catalog.json"
+  roles_md: "config/roles_catalog.md"
+
+runtime:
+  docker_image: null
+  execute_agent_actions: true
+  command_timeout_sec: 60
+  docker_cpus: "1.0"
+  docker_memory: "1024m"
+  docker_pids_limit: 256
+  docker_network: "none"
+  docker_read_only: false
+  docker_user: null
+  docker_cap_drop_all: true
+  runtime_report_max_bytes: 262144
+  memory_max_bytes: 262144
+
+policy:
+  unrestricted_in_docker: false
+  allow_command_patterns: []
+  deny_command_patterns:
+    - "*rm -rf /*"
+    - "*mkfs*"
+    - "*dd if=* of=/dev/*"
+    - "*:(){ :|:& };:*"
+    - "*shutdown*"
+    - "*reboot*"
+  allow_python: false
+  python_allow_patterns: []
+  python_deny_patterns:
+    - "\\bimport\\s+subprocess\\b"
+    - "\\bfrom\\s+subprocess\\s+import\\b"
+    - "\\bimport\\s+socket\\b"
+    - "\\bfrom\\s+socket\\s+import\\b"
+    - "\\bos\\.system\\("
+    - "\\beval\\("
+    - "\\bexec\\("
+    - "__import__\\("

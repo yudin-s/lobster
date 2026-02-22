@@ -1,0 +1,87 @@
+"""Исполнение команд локально или в Docker с таймаутами и ограничениями."""
+
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(slots=True)
+class DockerCommandExecutor:
+    workdir: Path
+    image: str | None = None
+    timeout_sec: int = 60
+    docker_cpus: str | None = None
+    docker_memory: str | None = None
+    docker_pids_limit: int | None = None
+    docker_network: str | None = None
+    docker_read_only: bool = False
+    docker_user: str | None = None
+    docker_cap_drop_all: bool = True
+
+    def _docker_base_cmd(self) -> list[str]:
+        docker_cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{self.workdir}:/workspace",
+            "-w",
+            "/workspace",
+        ]
+        if self.docker_cpus:
+            docker_cmd.extend(["--cpus", self.docker_cpus])
+        if self.docker_memory:
+            docker_cmd.extend(["--memory", self.docker_memory])
+        if self.docker_pids_limit is not None:
+            docker_cmd.extend(["--pids-limit", str(self.docker_pids_limit)])
+        if self.docker_network:
+            docker_cmd.extend(["--network", self.docker_network])
+        if self.docker_read_only:
+            docker_cmd.append("--read-only")
+        if self.docker_user:
+            docker_cmd.extend(["--user", self.docker_user])
+        if self.docker_cap_drop_all:
+            docker_cmd.extend(["--cap-drop", "ALL"])
+        return docker_cmd
+
+    def run(self, command: str) -> subprocess.CompletedProcess[str]:
+        if self.image:
+            docker_cmd = self._docker_base_cmd() + [self.image, "sh", "-lc", command]
+            return subprocess.run(
+                docker_cmd,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=self.timeout_sec,
+            )
+
+        return subprocess.run(
+            ["sh", "-lc", command],
+            text=True,
+            capture_output=True,
+            check=False,
+            cwd=self.workdir,
+            timeout=self.timeout_sec,
+        )
+
+    def run_python(self, code: str) -> subprocess.CompletedProcess[str]:
+        if self.image:
+            docker_cmd = self._docker_base_cmd() + [self.image, "python3", "-c", code]
+            return subprocess.run(
+                docker_cmd,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=self.timeout_sec,
+            )
+
+        return subprocess.run(
+            ["python3", "-c", code],
+            text=True,
+            capture_output=True,
+            check=False,
+            cwd=self.workdir,
+            timeout=self.timeout_sec,
+        )

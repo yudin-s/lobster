@@ -1,0 +1,18 @@
+# Test profile: быстрый прогон без тяжёлых действий
+extends: ./base.yaml
+
+goal: "Тестовый запуск оркестратора и проверка артефактов"
+
+paths:
+  workdir: "/tmp/lobster-test-work"
+
+runtime:
+  docker_image: null
+  execute_agent_actions: false
+  command_timeout_sec: 15
+  runtime_report_max_bytes: 131072
+  memory_max_bytes: 131072
+
+policy:
+  unrestricted_in_docker: false
+  allow_python: false

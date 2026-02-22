@@ -1,0 +1,264 @@
+"""Ядро orchestration-цикла: роли, задачи, память, рантайм и итоговый отчёт."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from lobster.agent_runtime import AgentRuntime
+from lobster.bmad import BmadStore
+from lobster.docker_exec import DockerCommandExecutor
+from lobster.events import EventLogger
+from lobster.frameworks import build_fma_a3_task
+from lobster.linker import hardlink_tree
+from lobster.memory import MemoryManager
+from lobster.models import SessionContext
+from lobster.raci import derive_roles_from_goal, load_effective_role_catalog
+from lobster.security import ExecutionPolicy
+
+
+@dataclass(slots=True)
+class OrchestratorConfig:
+    goal: str
+    workdir: Path
+    docker_image: str | None = None
+    hardlink_sources: list[Path] | None = None
+    roles_json_path: Path | None = None
+    roles_md_path: Path | None = None
+    execute_agent_actions: bool = True
+    unrestricted_in_docker: bool = True
+    terminal_allow_patterns: list[str] | None = None
+    terminal_deny_patterns: list[str] | None = None
+    allow_python: bool = False
+    python_allow_patterns: list[str] | None = None
+    python_deny_patterns: list[str] | None = None
+    command_timeout_sec: int = 60
+    docker_cpus: str | None = None
+    docker_memory: str | None = None
+    docker_pids_limit: int | None = None
+    docker_network: str | None = None
+    docker_read_only: bool = False
+    docker_user: str | None = None
+    docker_cap_drop_all: bool = True
+    runtime_report_max_bytes: int = 262_144
+    memory_max_bytes: int = 262_144
+
+
+class LocalOrchestrator:
+    def __init__(self, config: OrchestratorConfig) -> None:
+        self.config = config
+        self.ai_art_dir = config.workdir / "ai_art"
+        self.output_dir = config.workdir / "output"
+        self.links_dir = config.workdir / "linked_projects"
+        self.ai_art_dir.mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.links_dir.mkdir(parents=True, exist_ok=True)
+        self.preexisting_artifacts = self._scan_files(self.ai_art_dir)
+        self._materialize_hardlinks()
+
+        self.session_id = str(uuid.uuid4())
+        self.event_logger = EventLogger(self.ai_art_dir / "runtime" / "events.jsonl", session_id=self.session_id)
+
+        self.memory = MemoryManager(
+            self.ai_art_dir,
+            event_logger=self.event_logger,
+            max_markdown_bytes=config.memory_max_bytes,
+        )
+        self.bmad = BmadStore(self.ai_art_dir)
+        self.executor = DockerCommandExecutor(
+            config.workdir,
+            image=config.docker_image,
+            timeout_sec=config.command_timeout_sec,
+            docker_cpus=config.docker_cpus,
+            docker_memory=config.docker_memory,
+            docker_pids_limit=config.docker_pids_limit,
+            docker_network=config.docker_network,
+            docker_read_only=config.docker_read_only,
+            docker_user=config.docker_user,
+            docker_cap_drop_all=config.docker_cap_drop_all,
+        )
+        policy = ExecutionPolicy(
+            unrestricted_in_docker=config.unrestricted_in_docker,
+            terminal_allow_patterns=list(config.terminal_allow_patterns or []),
+            terminal_deny_patterns=list(config.terminal_deny_patterns or ExecutionPolicy().terminal_deny_patterns),
+            allow_python=config.allow_python,
+            python_allow_patterns=list(config.python_allow_patterns or []),
+            python_deny_patterns=list(config.python_deny_patterns or ExecutionPolicy().python_deny_patterns),
+        )
+        self.runtime = AgentRuntime(
+            self.ai_art_dir,
+            self.output_dir,
+            self.executor,
+            policy,
+            event_logger=self.event_logger,
+            report_max_bytes=config.runtime_report_max_bytes,
+        )
+
+    def _materialize_hardlinks(self) -> None:
+        sources = self.config.hardlink_sources or []
+        for source in sources:
+            target = self.links_dir / source.name
+            hardlink_tree(source.resolve(), target)
+
+    def run(self) -> Path:
+        self.event_logger.emit("run_started", goal=self.config.goal, workdir=str(self.config.workdir))
+        existing_artifacts = list(self.preexisting_artifacts)
+        session = SessionContext(
+            goal=self.config.goal,
+            workdir=str(self.config.workdir),
+            ai_art_dir=str(self.ai_art_dir),
+            output_dir=str(self.output_dir),
+            existing_artifacts=existing_artifacts,
+        )
+
+        if existing_artifacts:
+            self._analyze_previous_run(existing_artifacts)
+
+        role_defs = load_effective_role_catalog(
+            roles_json_path=self.config.roles_json_path,
+            roles_md_path=self.config.roles_md_path,
+        )
+        self.bmad.write_effective_roles_catalog(
+            {
+                "source_json": str(self.config.roles_json_path) if self.config.roles_json_path else "config/roles_catalog.json",
+                "source_md": str(self.config.roles_md_path) if self.config.roles_md_path else "config/roles_catalog.md",
+                "roles": [
+                    {
+                        "slug": item.slug,
+                        "kind": item.kind,
+                        "name": item.name,
+                        "raci": item.raci,
+                        "purpose": item.purpose,
+                        "tags": item.tags,
+                        "keywords": item.keywords,
+                    }
+                    for item in role_defs
+                ],
+            }
+        )
+
+        roles = derive_roles_from_goal(
+            self.config.goal,
+            existing_artifacts,
+            roles_json_path=self.config.roles_json_path,
+            roles_md_path=self.config.roles_md_path,
+        )
+        self.bmad.write_context_spec(session, roles)
+
+        for idx, role in enumerate(roles):
+            task = build_fma_a3_task(self.config.goal, role, idx)
+            self.bmad.write_task_spec(task, idx + 1)
+            self.memory.append_markdown_memory(
+                section_title=f"task:{task.owner}:{idx + 1}",
+                content=(
+                    f"{task.title}\n"
+                    f"Focus: {task.focus}\n"
+                    f"Assignment: {role.assignment}\n"
+                    f"Specialization: {', '.join(role.specialization_tags) or 'general'}\n"
+                    f"Plan: {task.a3_plan}"
+                ),
+            )
+            if self.config.execute_agent_actions:
+                self.runtime.execute_role_actions(role, self.config.goal)
+
+        mem0_status = self.memory.try_mem0_store(
+            messages=[
+                {
+                    "role": "system",
+                    "content": "Orchestrator session state",
+                },
+                {
+                    "role": "user",
+                    "content": self.config.goal,
+                },
+            ]
+        )
+
+        health = self.executor.run("pwd")
+        report_file = self.output_dir / "run_report.md"
+        report_file.write_text(
+            "\n".join(
+                [
+                    "# Run Report",
+                    "",
+                    f"- Goal: {self.config.goal}",
+                    f"- Workdir: {self.config.workdir}",
+                    f"- Existing artifacts: {len(existing_artifacts)}",
+                    f"- Roles created: {len(roles)}",
+                    f"- Mem0 status: {mem0_status}",
+                    f"- Command rc: {health.returncode}",
+                    "",
+                    "## Command stdout",
+                    "```",
+                    (health.stdout or "").strip(),
+                    "```",
+                    "",
+                    "## Command stderr",
+                    "```",
+                    (health.stderr or "").strip(),
+                    "```",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        state_file = self.ai_art_dir / "state.json"
+        state_file.write_text(
+            json.dumps(
+                {
+                    "session_id": self.session_id,
+                    "goal": self.config.goal,
+                    "workdir": str(self.config.workdir),
+                    "existing_artifacts": existing_artifacts,
+                    "roles": [
+                        {
+                            "name": role.name,
+                            "raci": role.raci,
+                            "purpose": role.purpose,
+                            "assignment": role.assignment,
+                            "specialization_tags": role.specialization_tags,
+                            "default_terminal_commands": role.default_terminal_commands,
+                            "default_python_snippets_count": len(role.default_python_snippets),
+                        }
+                        for role in roles
+                    ],
+                    "mem0_status": mem0_status,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        self.event_logger.emit("run_completed", roles=len(roles), existing_artifacts=len(existing_artifacts))
+
+        return report_file
+
+    def _scan_files(self, root: Path) -> list[str]:
+        if not root.exists():
+            return []
+
+        artifacts: list[str] = []
+        for path in root.rglob("*"):
+            if path.is_file():
+                artifacts.append(str(path.relative_to(root)))
+        return sorted(artifacts)
+
+    def _analyze_previous_run(self, artifacts: list[str]) -> None:
+        summary = self.ai_art_dir / "previous_artifacts_summary.md"
+        lines = [
+            "# Previous Artifacts Summary",
+            "",
+            "Найдены артефакты от предыдущих сессий. Они загружены в текущий контекст:",
+            "",
+        ]
+        lines.extend(f"- {item}" for item in artifacts)
+        summary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        memory_excerpt = self.memory.read_markdown_memory()
+        self.memory.append_markdown_memory(
+            section_title="resume-context",
+            content=f"Возобновление по {len(artifacts)} артефактам.\n\n{memory_excerpt[:2000]}",
+        )

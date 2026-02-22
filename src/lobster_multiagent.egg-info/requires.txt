@@ -1,0 +1,10 @@
+pyyaml>=6.0
+
+[dev]
+pytest>=8.0
+ruff>=0.6.0
+mypy>=1.10.0
+types-PyYAML>=6.0.12.20241230
+
+[mem0]
+mem0ai>=0.1.0

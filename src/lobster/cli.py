@@ -1,0 +1,240 @@
+"""CLI-точка входа: парсинг аргументов, профилей и запуск оркестратора."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from lobster.orchestrator import LocalOrchestrator, OrchestratorConfig
+from lobster.raci import validate_role_catalog_files
+from lobster.settings import default_settings_path, load_settings
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="lobster-orchestrator",
+        description="Local dynamic multi-agent orchestrator",
+    )
+    parser.add_argument("--settings", default=None, help="Путь к YAML-файлу настроек")
+    parser.add_argument(
+        "--profile",
+        choices=["dev", "ci", "strict"],
+        default=None,
+        help="Профиль запуска с преднастроенными guardrails",
+    )
+    parser.add_argument("--goal", required=False, default=None, help="Основная цель запуска")
+    parser.add_argument("--workdir", required=False, default=None, help="Рабочая директория с артефактами")
+    parser.add_argument(
+        "--docker-image",
+        required=False,
+        default=None,
+        help="Docker image для изолированного запуска команд",
+    )
+    parser.add_argument(
+        "--hardlink-source",
+        action="append",
+        default=None,
+        help="Путь к вспомогательному проекту/папке для подключения в workdir через hardlink",
+    )
+    parser.add_argument(
+        "--roles-json",
+        default=None,
+        help="Путь к JSON-каталогу ролей",
+    )
+    parser.add_argument(
+        "--roles-md",
+        default=None,
+        help="Путь к Markdown-каталогу ролей (overlay)",
+    )
+    parser.add_argument(
+        "--no-agent-actions",
+        action="store_true",
+        help="Отключить выполнение terminal/python действий агентами",
+    )
+    parser.add_argument(
+        "--restricted-in-docker",
+        action="store_true",
+        help="Включить policy-ограничения даже при запуске через Docker",
+    )
+    parser.add_argument(
+        "--allow-command-pattern",
+        action="append",
+        default=None,
+        help="Шаблон разрешенных terminal-команд (fnmatch)",
+    )
+    parser.add_argument(
+        "--deny-command-pattern",
+        action="append",
+        default=None,
+        help="Шаблон запрещенных terminal-команд (fnmatch)",
+    )
+    parser.add_argument(
+        "--allow-python",
+        action="store_true",
+        help="Разрешить выполнение Python-сниппетов агентами",
+    )
+    parser.add_argument(
+        "--python-allow-pattern",
+        action="append",
+        default=None,
+        help="Regex-паттерн разрешенного Python-сниппета",
+    )
+    parser.add_argument(
+        "--python-deny-pattern",
+        action="append",
+        default=None,
+        help="Regex-паттерн запрещенного Python-сниппета",
+    )
+    parser.add_argument(
+        "--command-timeout-sec",
+        type=int,
+        default=None,
+        help="Таймаут выполнения terminal/python-команд в секундах",
+    )
+    parser.add_argument("--docker-cpus", default=None, help="Ограничение CPU для Docker (например 1.0)")
+    parser.add_argument("--docker-memory", default=None, help="Ограничение памяти для Docker (например 512m)")
+    parser.add_argument("--docker-pids-limit", type=int, default=None, help="Лимит процессов в Docker")
+    parser.add_argument("--docker-network", default=None, help="Docker network режим (например none)")
+    parser.add_argument(
+        "--docker-read-only",
+        action="store_true",
+        help="Запускать Docker-контейнер с read-only rootfs",
+    )
+    parser.add_argument("--docker-user", default=None, help="Пользователь в Docker-контейнере (uid:gid)")
+    parser.add_argument("--runtime-report-max-bytes", type=int, default=None, help="Лимит размера output/agent_runtime_report.md")
+    parser.add_argument("--memory-max-bytes", type=int, default=None, help="Лимит размера ai_art/memory/agent_memory.md")
+    parser.add_argument(
+        "--docker-keep-caps",
+        action="store_true",
+        help="Не удалять Linux capabilities в Docker (иначе --cap-drop ALL)",
+    )
+    parser.add_argument(
+        "--validate-catalog",
+        action="store_true",
+        help="Провалидировать роли (JSON/MD) и завершить выполнение",
+    )
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    settings_path = Path(args.settings).expanduser().resolve() if args.settings else default_settings_path()
+    settings = load_settings(settings_path)
+
+    roles_json_value = args.roles_json or settings.catalog.roles_json
+    roles_md_value = args.roles_md or settings.catalog.roles_md
+
+    if args.validate_catalog:
+        validate_role_catalog_files(
+            roles_json_path=Path(roles_json_value).expanduser().resolve() if roles_json_value else None,
+            roles_md_path=Path(roles_md_value).expanduser().resolve() if roles_md_value else None,
+        )
+        print("Role catalog validation: OK")
+        return
+
+    goal = args.goal or settings.goal
+    workdir_value = args.workdir or settings.paths.workdir
+    if not goal:
+        raise SystemExit("Goal is required. Set --goal or 'goal' in settings YAML.")
+    if not workdir_value:
+        raise SystemExit("Workdir is required. Set --workdir or 'paths.workdir' in settings YAML.")
+
+    hardlink_values = args.hardlink_source
+    if hardlink_values is None:
+        hardlink_values = settings.paths.hardlink_sources or []
+
+    docker_image = args.docker_image if args.docker_image is not None else settings.runtime.docker_image
+    execute_agent_actions = (
+        False if args.no_agent_actions else settings.runtime.execute_agent_actions
+    )
+
+    unrestricted_in_docker = (
+        False if args.restricted_in_docker else settings.policy.unrestricted_in_docker
+    )
+    allow_patterns = args.allow_command_pattern
+    if allow_patterns is None:
+        allow_patterns = list(settings.policy.allow_command_patterns or [])
+
+    deny_patterns = args.deny_command_pattern
+    if deny_patterns is None:
+        deny_patterns = list(settings.policy.deny_command_patterns or [])
+
+    allow_python = True if args.allow_python else settings.policy.allow_python
+    python_allow_patterns = args.python_allow_pattern
+    if python_allow_patterns is None:
+        python_allow_patterns = list(settings.policy.python_allow_patterns or [])
+
+    python_deny_patterns = args.python_deny_pattern
+    if python_deny_patterns is None:
+        python_deny_patterns = list(settings.policy.python_deny_patterns or [])
+
+    command_timeout_sec = args.command_timeout_sec
+    if command_timeout_sec is None:
+        command_timeout_sec = settings.runtime.command_timeout_sec
+
+    docker_cpus = args.docker_cpus if args.docker_cpus is not None else settings.runtime.docker_cpus
+    docker_memory = args.docker_memory if args.docker_memory is not None else settings.runtime.docker_memory
+    docker_pids_limit = args.docker_pids_limit
+    if docker_pids_limit is None:
+        docker_pids_limit = settings.runtime.docker_pids_limit
+
+    docker_network = args.docker_network if args.docker_network is not None else settings.runtime.docker_network
+    docker_read_only = True if args.docker_read_only else settings.runtime.docker_read_only
+    docker_user = args.docker_user if args.docker_user is not None else settings.runtime.docker_user
+    docker_cap_drop_all = False if args.docker_keep_caps else settings.runtime.docker_cap_drop_all
+    runtime_report_max_bytes = args.runtime_report_max_bytes
+    if runtime_report_max_bytes is None:
+        runtime_report_max_bytes = settings.runtime.runtime_report_max_bytes
+    memory_max_bytes = args.memory_max_bytes
+    if memory_max_bytes is None:
+        memory_max_bytes = settings.runtime.memory_max_bytes
+
+    profile = args.profile
+    if profile == "dev":
+        pass
+    elif profile == "ci":
+        execute_agent_actions = False
+        unrestricted_in_docker = False
+        allow_python = False
+        command_timeout_sec = min(command_timeout_sec, 30)
+        docker_network = "none"
+        docker_cap_drop_all = True
+    elif profile == "strict":
+        unrestricted_in_docker = False
+        allow_python = False
+        command_timeout_sec = min(command_timeout_sec, 30)
+        docker_network = docker_network or "none"
+        docker_read_only = True
+        docker_cap_drop_all = True
+
+    config = OrchestratorConfig(
+        goal=goal,
+        workdir=Path(workdir_value).expanduser().resolve(),
+        docker_image=docker_image,
+        hardlink_sources=[Path(item).expanduser().resolve() for item in hardlink_values],
+        roles_json_path=Path(roles_json_value).expanduser().resolve() if roles_json_value else None,
+        roles_md_path=Path(roles_md_value).expanduser().resolve() if roles_md_value else None,
+        execute_agent_actions=execute_agent_actions,
+        unrestricted_in_docker=unrestricted_in_docker,
+        terminal_allow_patterns=list(allow_patterns),
+        terminal_deny_patterns=list(deny_patterns) if deny_patterns else None,
+        allow_python=allow_python,
+        python_allow_patterns=list(python_allow_patterns),
+        python_deny_patterns=list(python_deny_patterns) if python_deny_patterns else None,
+        command_timeout_sec=max(1, int(command_timeout_sec)),
+        docker_cpus=str(docker_cpus) if docker_cpus else None,
+        docker_memory=str(docker_memory) if docker_memory else None,
+        docker_pids_limit=int(docker_pids_limit) if docker_pids_limit is not None else None,
+        docker_network=str(docker_network) if docker_network else None,
+        docker_read_only=docker_read_only,
+        docker_user=str(docker_user) if docker_user else None,
+        docker_cap_drop_all=docker_cap_drop_all,
+        runtime_report_max_bytes=max(4096, int(runtime_report_max_bytes)),
+        memory_max_bytes=max(4096, int(memory_max_bytes)),
+    )
+    report = LocalOrchestrator(config).run()
+    print(f"Run complete. Report: {report}")
+
+
+if __name__ == "__main__":
+    main()

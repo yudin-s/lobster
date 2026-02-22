@@ -1,0 +1,9 @@
+# Development profile
+extends: ./base.yaml
+
+runtime:
+  execute_agent_actions: true
+
+policy:
+  unrestricted_in_docker: false
+  allow_python: false
