@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from lobster.llm import LLMClient
+
 
 @dataclass(slots=True)
 class AnalystResult:
@@ -13,10 +15,16 @@ class AnalystResult:
 
 
 class AnalystAgent:
-    def __init__(self, mode: str = "ultra-thinking") -> None:
+    def __init__(self, mode: str = "ultra-thinking", llm: LLMClient | None = None) -> None:
         self.mode = mode
+        self.llm = llm
 
     def build_initial_assignment(self, goal: str, context_hints: list[str] | None = None) -> AnalystResult:
+        if self.llm and self.llm.is_available():
+            generated = self._build_with_llm(goal, context_hints)
+            if generated is not None:
+                return generated
+
         hints = context_hints or []
         fragments = self._extract_fragments(goal)
         top_fragments = fragments[:4]
@@ -70,6 +78,58 @@ class AnalystAgent:
             original_goal=goal,
             refined_goal=refined_goal,
             assignment_markdown=assignment_markdown,
+        )
+
+    def _build_with_llm(self, goal: str, context_hints: list[str] | None = None) -> AnalystResult | None:
+        llm = self.llm
+        if llm is None:
+            return None
+        hints = context_hints or []
+        hints_text = "\n".join(f"- {item}" for item in hints[:20]) if hints else "- Нет артефактов предыдущих запусков"
+        user_prompt = "\n".join(
+            [
+                f"Goal: {goal}",
+                "",
+                "Context hints:",
+                hints_text,
+                "",
+                "Сформируй markdown-документ с разделами:",
+                "# Analyst Initial Assignment (v1)",
+                "## Ultra Thinking Decomposition",
+                "## Constraints & Context",
+                "## Assumptions",
+                "## Delivery Plan v1",
+                "## Acceptance Criteria v1",
+                "## Refined Goal",
+                "",
+                "Требования:",
+                "- Верни только markdown",
+                "- Refined Goal должен быть одной четкой строкой",
+                "- Учитывай, что это мультиагентная система для широкого класса задач, не только разработки",
+            ]
+        )
+        system_prompt = (
+            "Ты pre-run аналитик мультиагентной системы. "
+            "Выдавай структурированный A3/BMAD-совместимый initial assignment без воды."
+        )
+        try:
+            content = llm.complete(system_prompt=system_prompt, user_prompt=user_prompt)
+        except Exception:
+            return None
+
+        refined_goal = goal
+        marker = "## Refined Goal"
+        if marker in content:
+            tail = content.split(marker, 1)[1].strip()
+            if tail:
+                first_line = tail.splitlines()[0].strip("- ").strip()
+                if first_line:
+                    refined_goal = first_line
+
+        return AnalystResult(
+            original_goal=goal,
+            refined_goal=refined_goal,
+            assignment_markdown=content,
         )
 
     @staticmethod

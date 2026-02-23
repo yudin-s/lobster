@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import ssl
 import time
 import urllib.parse
 import urllib.request
@@ -26,13 +28,33 @@ class WebSearcher:
         retries: int = 2,
         timeout_sec: int = 12,
         backoff_sec: float = 0.8,
+        verify_tls: bool = True,
+        ca_file: str | None = None,
     ) -> None:
         self.cache_dir = cache_dir
         self.retries = max(0, retries)
         self.timeout_sec = max(1, timeout_sec)
         self.backoff_sec = max(0.1, backoff_sec)
+        self.verify_tls = verify_tls
+        self.ca_file = ca_file
+        self.ssl_context = self._build_ssl_context()
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def _build_ssl_context(self) -> ssl.SSLContext:
+        if not self.verify_tls:
+            return ssl._create_unverified_context()
+
+        candidate = (self.ca_file or os.getenv("WEB_SEARCH_CA_BUNDLE") or os.getenv("SSL_CERT_FILE") or "").strip()
+        if candidate and Path(candidate).exists():
+            return ssl.create_default_context(cafile=candidate)
+
+        try:
+            import certifi  # type: ignore
+
+            return ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            return ssl.create_default_context()
 
     def _cache_file(self, query: str, limit: int) -> Path | None:
         if not self.cache_dir:
@@ -66,7 +88,7 @@ class WebSearcher:
         encoded = urllib.parse.quote_plus(query)
         url = f"https://duckduckgo.com/html/?q={encoded}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as response:
+        with urllib.request.urlopen(req, timeout=self.timeout_sec, context=self.ssl_context) as response:
             html = response.read().decode("utf-8", errors="ignore")
 
         links = re.findall(
@@ -84,7 +106,7 @@ class WebSearcher:
         encoded = urllib.parse.quote_plus(query)
         url = f"https://lite.duckduckgo.com/lite/?q={encoded}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as response:
+        with urllib.request.urlopen(req, timeout=self.timeout_sec, context=self.ssl_context) as response:
             html = response.read().decode("utf-8", errors="ignore")
 
         links = re.findall(r'<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html, flags=re.IGNORECASE | re.DOTALL)

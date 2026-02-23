@@ -14,6 +14,7 @@ from lobster.docker_exec import DockerCommandExecutor
 from lobster.events import EventLogger
 from lobster.frameworks import build_fma_a3_task
 from lobster.linker import hardlink_tree
+from lobster.llm import LLMClient, LLMConfig
 from lobster.memory import MemoryManager
 from lobster.models import SessionContext
 from lobster.raci import derive_roles_from_goal, load_effective_role_catalog
@@ -47,6 +48,19 @@ class OrchestratorConfig:
     memory_max_bytes: int = 262_144
     analyst_enabled: bool = True
     analyst_mode: str = "ultra-thinking"
+    llm_enabled: bool = False
+    llm_provider: str = "openai-compatible"
+    llm_model: str | None = None
+    llm_base_url: str | None = None
+    llm_api_key_env: str | None = None
+    llm_timeout_sec: int = 120
+    llm_temperature: float = 0.2
+    llm_max_tokens: int = 1600
+    llm_context_window_tokens: int = 8192
+    llm_cpu_threads: int | None = None
+    trace_terminal: bool = False
+    trace_show_payload: bool = False
+    trace_payload_max_chars: int = 400
 
 
 class LocalOrchestrator:
@@ -62,7 +76,13 @@ class LocalOrchestrator:
         self._materialize_hardlinks()
 
         self.session_id = str(uuid.uuid4())
-        self.event_logger = EventLogger(self.ai_art_dir / "runtime" / "events.jsonl", session_id=self.session_id)
+        self.event_logger = EventLogger(
+            self.ai_art_dir / "runtime" / "events.jsonl",
+            session_id=self.session_id,
+            stream_to_stdout=config.trace_terminal,
+            show_payload=config.trace_show_payload,
+            payload_max_chars=config.trace_payload_max_chars,
+        )
 
         self.memory = MemoryManager(
             self.ai_art_dir,
@@ -70,7 +90,25 @@ class LocalOrchestrator:
             max_markdown_bytes=config.memory_max_bytes,
         )
         self.bmad = BmadStore(self.ai_art_dir)
-        self.analyst = AnalystAgent(mode=config.analyst_mode)
+        self.llm = LLMClient(
+            LLMConfig(
+                enabled=config.llm_enabled,
+                provider=config.llm_provider,
+                model=config.llm_model,
+                base_url=config.llm_base_url,
+                api_key_env=config.llm_api_key_env,
+                timeout_sec=config.llm_timeout_sec,
+                temperature=config.llm_temperature,
+                max_tokens=config.llm_max_tokens,
+                context_window_tokens=config.llm_context_window_tokens,
+                cpu_threads=config.llm_cpu_threads,
+                debug=config.trace_terminal,
+                debug_max_chars=config.trace_payload_max_chars,
+            )
+            ,
+            debug_hook=lambda event, payload: self.event_logger.emit(event, **payload),
+        )
+        self.analyst = AnalystAgent(mode=config.analyst_mode, llm=self.llm)
         self.executor = DockerCommandExecutor(
             config.workdir,
             image=config.docker_image,
@@ -96,6 +134,7 @@ class LocalOrchestrator:
             self.output_dir,
             self.executor,
             policy,
+            llm=self.llm,
             event_logger=self.event_logger,
             report_max_bytes=config.runtime_report_max_bytes,
         )
@@ -167,11 +206,12 @@ class LocalOrchestrator:
             existing_artifacts,
             roles_json_path=self.config.roles_json_path,
             roles_md_path=self.config.roles_md_path,
+            llm=self.llm,
         )
         self.bmad.write_context_spec(session, roles)
 
         for idx, role in enumerate(roles):
-            task = build_fma_a3_task(effective_goal, role, idx)
+            task = build_fma_a3_task(effective_goal, role, idx, llm=self.llm)
             self.bmad.write_task_spec(task, idx + 1)
             self.memory.append_markdown_memory(
                 section_title=f"task:{task.owner}:{idx + 1}",
@@ -214,6 +254,13 @@ class LocalOrchestrator:
                     f"- Analyst enabled: {self.config.analyst_enabled}",
                     f"- Analyst mode: {self.config.analyst_mode}",
                     f"- Analyst file: {analyst_file if analyst_file else 'disabled'}",
+                    f"- LLM enabled: {self.config.llm_enabled}",
+                    f"- LLM provider: {self.config.llm_provider}",
+                    f"- LLM model: {self.config.llm_model or 'not-set'}",
+                    f"- LLM base_url: {self.config.llm_base_url or 'not-set'}",
+                    f"- LLM available: {self.llm.is_available()}",
+                    f"- Terminal trace: {self.config.trace_terminal}",
+                    f"- Trace payloads: {self.config.trace_show_payload}",
                     f"- Mem0 status: {mem0_status}",
                     f"- Command rc: {health.returncode}",
                     "",
@@ -242,6 +289,15 @@ class LocalOrchestrator:
                         "enabled": self.config.analyst_enabled,
                         "mode": self.config.analyst_mode,
                         "file": str(analyst_file) if analyst_file else None,
+                    },
+                    "llm": {
+                        "enabled": self.config.llm_enabled,
+                        "provider": self.config.llm_provider,
+                        "model": self.config.llm_model,
+                        "base_url": self.config.llm_base_url,
+                        "available": self.llm.is_available(),
+                        "context_window_tokens": self.config.llm_context_window_tokens,
+                        "cpu_threads": self.config.llm_cpu_threads,
                     },
                     "workdir": str(self.config.workdir),
                     "existing_artifacts": existing_artifacts,

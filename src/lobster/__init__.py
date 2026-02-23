@@ -12,4 +12,5 @@ __all__ = [
     "bmad",
     "frameworks",
     "analyst",
+    "llm",
 ]

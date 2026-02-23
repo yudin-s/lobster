@@ -1,42 +1,78 @@
-# Full profile: полноценный запуск с Docker-агентами и реальной LLM моделью
-# Важно: этот профиль описывает окружение для реальной модели.
-# Если LLM endpoint/ключи нужны рантайму модели, задайте их через env vars.
+# Full profile: полноценный запуск с Docker-агентами и реальной LLM моделью.
+#
+# Когда использовать:
+# - end-to-end black-box запуск с реальной моделью;
+# - генерация/исполнение артефактов внутри Docker;
+# - расширенная runtime/LLM observability.
+#
+# Важно:
+# - CLI без `--settings` в black-box режиме по умолчанию использует этот профиль;
+# - если `--workdir` не передан, CLI использует `<project_root>/workdir`;
+# - если LLM endpoint/ключи нужны рантайму модели, задайте их через env vars.
 extends: ./base.yaml
 
 goal: "Полноценный запуск multi-agent цикла с реальной LLM моделью"
 
 paths:
+  # Значение здесь может быть переопределено CLI аргументом `--workdir`.
+  # Для default black-box запуска при отсутствии `--workdir`
+  # используется `<project_root>/workdir`.
   workdir: "/tmp/lobster-full-work"
 
 runtime:
-  # Docker для выполнения агентных команд/сниппетов
+  # Docker обязателен для black-box прогона: CLI валидирует наличие образа.
+  # Рекомендуется универсальный base image; toolchain ставится по необходимости.
   docker_image: "python:3.11-slim"
   execute_agent_actions: true
   command_timeout_sec: 180
 
-  # Ресурсы контейнера для длительного прогона
-  docker_cpus: "4.0"
-  docker_memory: "8g"
+  # Ресурсы контейнера для длительного прогона.
+  # Подстройте значения под хост, если есть OOM/CPU starvation.
+  docker_cpus: "6.0"
+  docker_memory: "12g"
   docker_pids_limit: 1024
   docker_network: "bridge"
   docker_read_only: false
   docker_user: null
   docker_cap_drop_all: true
 
-  # Бóльшие лимиты отчётов для длинных сессий
+  # Бóльшие лимиты отчётов/памяти для длинных сессий.
   runtime_report_max_bytes: 1048576
   memory_max_bytes: 1048576
 
 policy:
+  # Secure-by-default: даже в Docker unrestricted режим выключен.
   unrestricted_in_docker: false
 
   # При необходимости можно сузить список разрешённых команд
   allow_command_patterns: []
 
-  # Для полного цикла разрешаем Python, но с deny-ограничениями из base
+  # Для полного цикла разрешаем Python,
+  # но deny-ограничения остаются из base profile.
   allow_python: true
   python_allow_patterns: []
 
 analyst:
   enabled: true
   mode: "ultra-thinking"
+
+llm:
+  # Реальная модель через OpenAI-compatible endpoint (Ollama).
+  enabled: true
+  provider: "ollama-openai"
+  model: "qwen2.5:7b-instruct"
+  base_url: "http://127.0.0.1:11434/v1"
+  api_key_env: null
+  timeout_sec: 180
+  temperature: 0.2
+  max_tokens: 2200
+  # Контекстное окно и CPU-тюнинг для стабильных длинных ответов.
+  context_window_tokens: 16384
+  cpu_threads: 8
+
+observability:
+  # Включает verbose трассировку в stdout + event stream.
+  terminal_trace: true
+  trace_show_payload: true
+  # Ограничение payload preview в терминале, чтобы не засорять вывод.
+  trace_payload_max_chars: 1400

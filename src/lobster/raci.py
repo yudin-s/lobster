@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from lobster.llm import LLMClient
 from lobster.models import AgentRole
 
 
@@ -59,6 +60,7 @@ def derive_roles_from_goal(
     context_hints: list[str] | None = None,
     roles_json_path: Path | None = None,
     roles_md_path: Path | None = None,
+    llm: LLMClient | None = None,
 ) -> list[AgentRole]:
     normalized = goal.lower()
     hints = " ".join(context_hints or []).lower()
@@ -90,10 +92,62 @@ def derive_roles_from_goal(
     if not roles:
         roles.extend(_fallback_base_roles(goal))
 
-    for role in _derive_specialized_roles(goal, normalized, hints, task_fragments, specialized_defs):
+    selected_specialized_defs = specialized_defs
+    if llm and llm.is_available():
+        llm_defs = _select_specialized_role_defs_with_llm(goal, context_hints or [], specialized_defs, llm)
+        if llm_defs:
+            selected_specialized_defs = llm_defs
+
+    for role in _derive_specialized_roles(goal, normalized, hints, task_fragments, selected_specialized_defs):
         roles.append(role)
 
     return roles
+
+
+def _select_specialized_role_defs_with_llm(
+    goal: str,
+    context_hints: list[str],
+    specialized_defs: list[RoleDefinition],
+    llm: LLMClient,
+) -> list[RoleDefinition]:
+    if not specialized_defs:
+        return []
+
+    role_lines = [
+        f"- slug={item.slug}; name={item.name}; purpose={item.purpose}; tags={','.join(item.tags)}; keywords={','.join(item.keywords)}"
+        for item in specialized_defs
+    ]
+    hints_text = "\n".join(f"- {item}" for item in context_hints[:20]) if context_hints else "- none"
+    user_prompt = "\n".join(
+        [
+            f"Goal: {goal}",
+            "",
+            "Context hints:",
+            hints_text,
+            "",
+            "Candidate specialized roles:",
+            *role_lines,
+            "",
+            "Выбери 1-4 наиболее релевантные specialized роли под цель.",
+            "Верни только JSON: {\"slugs\": [\"slug1\", \"slug2\"]}",
+        ]
+    )
+    system_prompt = "Ты orchestrator/planner. Выбирай специализированные роли по цели и контексту без лишних объяснений."
+
+    try:
+        content = llm.complete(system_prompt=system_prompt, user_prompt=user_prompt)
+        payload = json.loads(content)
+    except Exception:
+        return []
+
+    slugs = payload.get("slugs") if isinstance(payload, dict) else None
+    if not isinstance(slugs, list):
+        return []
+    chosen = {str(item).strip() for item in slugs if str(item).strip()}
+    if not chosen:
+        return []
+    selected = [item for item in specialized_defs if item.slug in chosen]
+    return selected[:4]
 
 
 def _build_role(

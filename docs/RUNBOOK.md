@@ -53,6 +53,26 @@ lobster-orchestrator --settings ./config/settings/full_llm_docker.yaml
 
 Для реальной LLM модели задайте переменные окружения/endpoint вашего модельного рантайма перед запуском.
 
+Пример для Qwen2.5-7B-Instruct (Metal через Ollama OpenAI-compatible API):
+
+```bash
+ollama serve
+ollama pull qwen2.5:7b-instruct
+lobster-orchestrator --settings ./config/settings/full_llm_docker.yaml
+```
+
+`full_llm_docker.yaml` поддерживает блок `llm`:
+- `provider`: `ollama-openai` или `openai-compatible`
+- `base_url`: endpoint формата `http://127.0.0.1:11434/v1`
+- `model`: имя модели, например `qwen2.5:7b-instruct`
+- `context_window_tokens`: целевое контекстное окно
+- `cpu_threads`: количество потоков CPU для inference
+
+Для live-отладки в терминале используйте блок `observability`:
+- `terminal_trace`: печатать runtime events в stdout
+- `trace_show_payload`: добавлять payload (включая превью LLM request/response)
+- `trace_payload_max_chars`: лимит длины payload-preview
+
 ## Запуск с Docker
 
 ```bash

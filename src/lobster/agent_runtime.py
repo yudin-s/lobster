@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from lobster.docker_exec import DockerCommandExecutor
 from lobster.events import EventLogger
+from lobster.llm import LLMClient
 from lobster.models import AgentRole
 from lobster.security import ExecutionPolicy
 from lobster.web_search import WebSearcher
@@ -21,6 +23,7 @@ class AgentRuntime:
     output_dir: Path
     executor: DockerCommandExecutor
     policy: ExecutionPolicy
+    llm: LLMClient | None = None
     event_logger: EventLogger | None = None
     report_max_bytes: int = 262_144
     runtime_dir: Path = field(init=False)
@@ -121,9 +124,29 @@ class AgentRuntime:
         docker_mode = self.executor.image is not None
         self._emit("role_actions_started", role=role.name, docker_mode=docker_mode)
 
-        for command in role.default_terminal_commands:
-            command_mode = role.terminal_command_modes.get(command, "non-interactive")
+        planned = self._plan_actions_with_llm(role=role, goal=goal)
+
+        commands = self._merge_unique(self._goal_bootstrap_commands(goal, role), planned.get("terminal_commands", []), limit=6)
+        commands = self._merge_unique(commands, role.default_terminal_commands, limit=8)
+
+        command_modes = dict(role.terminal_command_modes)
+        for command in planned.get("interactive_commands", []):
+            command_modes[str(command)] = "interactive"
+
+        snippets = self._merge_unique(self._goal_bootstrap_python_snippets(goal, role), planned.get("python_snippets", []), limit=4)
+        snippets = self._merge_unique(snippets, role.default_python_snippets, limit=6)
+
+        queries = self._merge_unique(planned.get("web_queries", []), role.default_web_queries, limit=4)
+
+        current_dir = "."
+        for raw_command in commands:
+            current_dir, command = self._normalize_command(raw_command, current_dir)
+            if not command:
+                continue
+            command = self._ensure_runtime_dependencies(command)
+            command_mode = command_modes.get(raw_command, command_modes.get(command, "non-interactive"))
             non_interactive = command_mode != "interactive"
+
             if not self.policy.is_terminal_allowed(command, docker_mode=docker_mode):
                 self._emit("terminal_blocked", role=role.name, command=command)
                 records.append(
@@ -136,6 +159,7 @@ class AgentRuntime:
                     }
                 )
                 continue
+
             started = time.monotonic()
             res = self.executor.run(command, non_interactive=non_interactive)
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -158,18 +182,11 @@ class AgentRuntime:
                     "returncode": res.returncode,
                     "needs_input": needs_input,
                     "input_request_id": request_id,
-                    "agent_follow_up": (
-                        "Команда потребовала интерактивный ввод; используйте stdout/stderr и передайте требуемые "
-                        f"кнопки/строки для повторного запуска (request_id={request_id})."
-                        if needs_input
-                        else ""
-                    ),
                     "stdout": (res.stdout or "").strip()[:4000],
                     "stderr": (res.stderr or "").strip()[:4000],
                 }
             )
 
-        snippets = list(role.default_python_snippets)
         if not snippets:
             snippets = [
                 (
@@ -209,7 +226,6 @@ class AgentRuntime:
                 }
             )
 
-        queries = list(role.default_web_queries)
         if not queries:
             queries = [f"{goal} {role.name}"]
 
@@ -271,6 +287,224 @@ class AgentRuntime:
         self._emit("role_actions_completed", role=role.name, steps=len(records))
         return {"role": role.name, "actions": records, "file": str(role_runtime_file)}
 
+    def _plan_actions_with_llm(self, role: AgentRole, goal: str) -> dict[str, list[str]]:
+        llm = self.llm
+        if llm is None or not llm.is_available():
+            return {
+                "terminal_commands": [],
+                "interactive_commands": [],
+                "python_snippets": [],
+                "web_queries": [],
+            }
+
+        user_prompt = "\n".join(
+            [
+                f"Goal: {goal}",
+                f"Role: {role.name}",
+                f"Purpose: {role.purpose}",
+                f"Assignment: {role.assignment}",
+                f"Responsibilities: {'; '.join(role.responsibilities)}",
+                f"Specialization tags: {', '.join(role.specialization_tags) if role.specialization_tags else 'general'}",
+                "",
+                "Сгенерируй JSON с полями:",
+                "terminal_commands: array[string]",
+                "interactive_commands: array[string]",
+                "python_snippets: array[string]",
+                "web_queries: array[string]",
+                "",
+                "Требования:",
+                "- Команды должны быть воспроизводимыми в Linux shell и безопасными",
+                "- Работай строго внутри текущего workdir",
+                "- Не используй удаление данных и опасные команды",
+                "- Для задач Next.js/Nest.js приоритет: scaffold + минимальный рабочий MVP",
+                "- Верни только JSON без markdown",
+            ]
+        )
+        system_prompt = "Ты runtime planner мультиагентной системы. Выдай прагматичный список исполняемых шагов для роли."
+
+        try:
+            payload = json.loads(llm.complete(system_prompt=system_prompt, user_prompt=user_prompt))
+        except Exception as exc:
+            self._emit("action_plan_generation_failed", role=role.name, error=str(exc))
+            return {
+                "terminal_commands": [],
+                "interactive_commands": [],
+                "python_snippets": [],
+                "web_queries": [],
+            }
+
+        def as_list(name: str, limit: int) -> list[str]:
+            value = payload.get(name) if isinstance(payload, dict) else None
+            if not isinstance(value, list):
+                return []
+            cleaned: list[str] = []
+            for item in value:
+                text = str(item).strip()
+                if not text:
+                    continue
+                cleaned.append(text)
+                if len(cleaned) >= limit:
+                    break
+            return cleaned
+
+        result = {
+            "terminal_commands": as_list("terminal_commands", 6),
+            "interactive_commands": as_list("interactive_commands", 3),
+            "python_snippets": as_list("python_snippets", 4),
+            "web_queries": as_list("web_queries", 4),
+        }
+        self._emit(
+            "action_plan_generated",
+            role=role.name,
+            terminal_commands=len(result["terminal_commands"]),
+            python_snippets=len(result["python_snippets"]),
+            web_queries=len(result["web_queries"]),
+        )
+        return result
+
+    @staticmethod
+    def _merge_unique(primary: list[str], fallback: list[str], limit: int) -> list[str]:
+        merged: list[str] = []
+        for source in (primary, fallback):
+            for item in source:
+                text = str(item).strip()
+                if not text or text in merged:
+                    continue
+                merged.append(text)
+                if len(merged) >= limit:
+                    return merged
+        return merged
+
+    def _normalize_command(self, command: str, current_dir: str) -> tuple[str, str]:
+        text = command.strip()
+        if not text:
+            return current_dir, ""
+
+        cd_match = re.fullmatch(r"cd\s+(.+)", text)
+        if cd_match:
+            return cd_match.group(1).strip(), ""
+
+        mkdir_cd_match = re.fullmatch(r"mkdir\s+-p\s+([^&;]+)\s*&&\s*cd\s+([^&;]+)", text)
+        if mkdir_cd_match:
+            return mkdir_cd_match.group(2).strip(), f"mkdir -p {mkdir_cd_match.group(1).strip()}"
+
+        normalized = text
+        if "create-next-app" in normalized:
+            normalized = normalized.replace("@latest", "@15.2.0")
+            if "create-next-app@" not in normalized:
+                normalized = normalized.replace("create-next-app", "create-next-app@15.2.0")
+            if "--yes" not in normalized:
+                normalized += " --yes"
+            if "--tailwind" not in normalized:
+                normalized += " --tailwind"
+            if "--eslint" not in normalized:
+                normalized += " --eslint"
+            if "--typescript" not in normalized and "--ts" not in normalized:
+                normalized += " --typescript"
+
+        if "npm init @nestjs/cli" in normalized:
+            normalized = "npx -y @nestjs/cli@11 new app/backend --package-manager npm --skip-git"
+
+        if current_dir and current_dir != ".":
+            normalized = f"mkdir -p {current_dir} && cd {current_dir} && {normalized}"
+        return current_dir, normalized
+
+    @staticmethod
+    def _goal_bootstrap_commands(goal: str, role: AgentRole) -> list[str]:
+        normalized_goal = goal.lower()
+        role_tags = " ".join(role.specialization_tags).lower()
+        role_name = role.name.lower()
+        if not ("next" in normalized_goal and "nest" in normalized_goal):
+            return []
+        if not (
+            "implement" in role_name
+            or "implementation" in role_tags
+            or "frontend" in role_tags
+            or "backend" in role_tags
+        ):
+            return []
+        return [
+            "mkdir -p app",
+            "if [ ! -f app/frontend/package.json ]; then npx create-next-app@15.2.0 app/frontend --yes --typescript --eslint --tailwind --app --use-npm; fi",
+            "if [ ! -f app/backend/package.json ]; then npx -y @nestjs/cli@11 new app/backend --package-manager npm --skip-git; fi",
+        ]
+
+    @staticmethod
+    def _goal_bootstrap_python_snippets(goal: str, role: AgentRole) -> list[str]:
+        normalized_goal = goal.lower()
+        role_tags = " ".join(role.specialization_tags).lower()
+        role_name = role.name.lower()
+        if not ("next" in normalized_goal and "nest" in normalized_goal):
+            return []
+        if not (
+            "implement" in role_name
+            or "implementation" in role_tags
+            or "frontend" in role_tags
+            or "backend" in role_tags
+        ):
+            return []
+
+        snippet = (
+            "from pathlib import Path\n"
+            "\n"
+            "frontend = Path('app/frontend')\n"
+            "backend = Path('app/backend')\n"
+            "\n"
+            "if frontend.exists():\n"
+            "    page = frontend / 'app' / 'page.tsx'\n"
+            "    page.parent.mkdir(parents=True, exist_ok=True)\n"
+            "    page.write_text(\"'use client';\\n\\nexport default function Home(){return <main className='min-h-screen bg-slate-950 text-slate-100 p-8'><h1 className='text-3xl font-bold'>Guestbook</h1><p className='text-slate-300 mt-2'>Frontend scaffold ready. Connect to /entries API.</p></main>}\\n\", encoding='utf-8')\n"
+            "\n"
+            "if backend.exists():\n"
+            "    src = backend / 'src'\n"
+            "    (src / 'entries.controller.ts').write_text(\"import { Body, Controller, Get, Post } from '@nestjs/common';\\n@Controller('entries')\\nexport class EntriesController {\\n  private readonly entries: { id: number; author: string; message: string; createdAt: string }[] = [];\\n  private seq = 1;\\n  @Get() findAll(){ return [...this.entries].reverse(); }\\n  @Post() create(@Body() body: { author?: string; message?: string }){ const item = { id: this.seq++, author: (body.author || 'Anonymous').trim(), message: (body.message || '').trim(), createdAt: new Date().toISOString() }; this.entries.push(item); return item; }\\n}\\n\", encoding='utf-8')\n"
+            "    app_module = src / 'app.module.ts'\n"
+            "    if app_module.exists():\n"
+            "        text = app_module.read_text(encoding='utf-8')\n"
+            "        if \"EntriesController\" not in text:\n"
+            "            text = text.replace(\"import { Module } from '@nestjs/common';\\n\", \"import { Module } from '@nestjs/common';\\nimport { EntriesController } from './entries.controller';\\n\")\n"
+            "            text = text.replace(\"controllers: [AppController],\", \"controllers: [AppController, EntriesController],\")\n"
+            "            app_module.write_text(text, encoding='utf-8')\n"
+            "    main_ts = src / 'main.ts'\n"
+            "    if main_ts.exists():\n"
+            "        text = main_ts.read_text(encoding='utf-8')\n"
+            "        if 'app.enableCors();' not in text:\n"
+            "            text = text.replace('const app = await NestFactory.create(AppModule);', 'const app = await NestFactory.create(AppModule);\\n  app.enableCors();')\n"
+            "            main_ts.write_text(text, encoding='utf-8')\n"
+        )
+        return [snippet]
+
+    @staticmethod
+    def _ensure_runtime_dependencies(command: str) -> str:
+        text = command.strip()
+        if not text:
+            return text
+        lower = text.lower()
+        needs_node = any(token in lower for token in ["npm ", "npx ", "node ", "nest ", "next "])
+        if not needs_node:
+            return text
+
+        bootstrap_node = (
+            "mkdir -p .tooling && "
+            "if [ -x .tooling/node/bin/npm ]; then export PATH=\"$PWD/.tooling/node/bin:$PATH\"; fi && "
+            "if ! command -v npm >/dev/null 2>&1; then "
+            "python -c \"import tarfile, urllib.request, pathlib; "
+            "import platform; "
+            "arch='arm64' if platform.machine() in ('aarch64','arm64') else 'x64'; "
+            "u='https://nodejs.org/dist/v20.19.0/node-v20.19.0-linux-%s.tar.gz' % arch; "
+            "p=pathlib.Path('.tooling/node.tar.gz'); p.parent.mkdir(parents=True, exist_ok=True); "
+            "urllib.request.urlretrieve(u, p); "
+            "d=pathlib.Path('.tooling/node'); "
+            "(d).mkdir(parents=True, exist_ok=True); "
+            "tf=tarfile.open(p, 'r:gz'); tf.extractall(path='.tooling'); tf.close(); "
+            "src=pathlib.Path('.tooling/node-v20.19.0-linux-%s' % arch); "
+            "import shutil; "
+            "shutil.rmtree(d, ignore_errors=True); shutil.move(str(src), str(d))\" && "
+            "export PATH=\"$PWD/.tooling/node/bin:$PATH\"; "
+            "fi"
+        )
+        return f"{bootstrap_node} && {text}"
+
     def _append_runtime_report(self, role_name: str, records: list[dict]) -> None:
         report = self.output_dir / "agent_runtime_report.md"
         if report.exists() and report.stat().st_size > self.report_max_bytes:
@@ -289,8 +523,6 @@ class AgentRuntime:
                 lines.append("  - needs_input: true")
                 if rec.get("input_request_id"):
                     lines.append(f"  - input_request_id: {rec['input_request_id']}")
-                if rec.get("agent_follow_up"):
-                    lines.append(f"  - follow_up: {rec['agent_follow_up']}")
             if rec.get("error"):
                 lines.append(f"  - error: {rec['error'][:300]}")
         lines.append("")

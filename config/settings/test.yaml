@@ -1,22 +1,33 @@
-# Test profile: быстрый прогон без тяжёлых действий
+# Test profile: быстрый прогон без тяжёлых действий.
+#
+# Назначение:
+# - smoke/CI проверка orchestration цикла;
+# - быстрые тесты без реального Docker/LLM исполнения.
+#
+# Этот профиль НЕ предназначен для black-box production-like запусков.
 extends: ./base.yaml
 
 goal: "Тестовый запуск оркестратора и проверка артефактов"
 
 paths:
+  # Временный каталог для коротких прогона/тестов.
   workdir: "/tmp/lobster-test-work"
 
 runtime:
+  # Docker выключен, агентные действия не исполняются.
   docker_image: null
   execute_agent_actions: false
+  # Короткие лимиты времени/размера для быстрого feedback-loop.
   command_timeout_sec: 15
   runtime_report_max_bytes: 131072
   memory_max_bytes: 131072
 
 policy:
+  # В тестовом профиле максимально ограниченный режим.
   unrestricted_in_docker: false
   allow_python: false
 
 analyst:
+  # Аналитик отключён для скорости.
   enabled: false
   mode: "standard"

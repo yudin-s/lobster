@@ -1,12 +1,20 @@
-# Strict production-like profile
+# Strict production-like profile.
+#
+# Назначение:
+# - режим с усиленными runtime-ограничениями;
+# - проверка поведения оркестратора в более жёстком security-контуре.
 extends: ./base.yaml
 
 runtime:
+  # Более короткий timeout для команд.
   command_timeout_sec: 30
+  # Изоляция сети контейнера для минимизации внешних эффектов.
   docker_network: "none"
+  # Read-only rootfs и drop capabilities для hardening.
   docker_read_only: true
   docker_cap_drop_all: true
 
 policy:
+  # Запрещаем расширенные режимы исполнения.
   unrestricted_in_docker: false
   allow_python: false

@@ -13,6 +13,10 @@
   "purpose": "Пример кастомного специалиста",
   "assignment_template": "Сфокусироваться на подзадачах: {task_fragments}. Приоритет: custom.",
   "responsibilities": ["Выполняет кастомную подзадачу", "Фиксирует handoff"],
+  "default_terminal_commands": [
+    "ls -la",
+    {"command": "python manage.py createsuperuser", "interactive_mode": "interactive"}
+  ],
   "tags": ["custom"],
   "keywords": ["custom", "example"]
 }

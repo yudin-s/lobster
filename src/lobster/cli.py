@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
+from typing import Any
 
 from lobster.agent_runtime import AgentRuntime
 from lobster.docker_exec import DockerCommandExecutor
@@ -21,6 +23,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Local dynamic multi-agent orchestrator",
     )
     parser.add_argument("--settings", default=None, help="Путь к YAML-файлу настроек")
+    parser.add_argument(
+        "--black-box",
+        action="store_true",
+        help="Явно включить режим black-box (по умолчанию уже включен)",
+    )
+    parser.add_argument(
+        "--classic-run",
+        action="store_true",
+        help="Отключить black-box и выполнить классический запуск",
+    )
     parser.add_argument(
         "--profile",
         choices=["dev", "ci", "strict"],
@@ -147,9 +159,57 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _slugify(text: str, max_len: int = 48) -> str:
+    raw = text.strip().lower()
+    raw = re.sub(r"[^a-zA-Z0-9а-яА-ЯёЁ]+", "-", raw)
+    raw = re.sub(r"-+", "-", raw).strip("-")
+    return (raw or "goal")[:max_len]
+
+
+def _default_blackbox_workdir(goal: str) -> Path:
+    project_root = Path(__file__).resolve().parents[2]
+    return project_root / "workdir"
+
+
+def _write_blackbox_manifest(workdir: Path, goal: str, report: Path) -> Path:
+    output_dir = workdir / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    checks: dict[str, bool] = {
+        "analyst_assignment": (workdir / "ai_art" / "specs" / "analyst_initial_assignment.md").exists(),
+        "runtime_report": (output_dir / "agent_runtime_report.md").exists(),
+        "frontend_package": (workdir / "app" / "frontend" / "package.json").exists(),
+        "backend_package": (workdir / "app" / "backend" / "package.json").exists(),
+        "frontend_page": (workdir / "app" / "frontend" / "app" / "page.tsx").exists(),
+        "backend_entries_controller": (workdir / "app" / "backend" / "src" / "entries.controller.ts").exists(),
+    }
+
+    payload: dict[str, Any] = {
+        "mode": "black-box",
+        "goal": goal,
+        "workdir": str(workdir),
+        "report": str(report),
+        "checks": checks,
+        "success": all(checks.values()),
+        "next_steps": {
+            "frontend_build": "docker run --rm -v <workdir>:/workspace -w /workspace/app/frontend node:20-bookworm npm run build",
+            "backend_build": "docker run --rm -v <workdir>:/workspace -w /workspace/app/backend node:20-bookworm npm run build",
+        },
+    }
+    manifest = output_dir / "blackbox_result.json"
+    manifest.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
 def main() -> None:
     args = build_parser().parse_args()
-    settings_path = Path(args.settings).expanduser().resolve() if args.settings else default_settings_path()
+    black_box_mode = not args.classic_run
+
+    if black_box_mode and not args.settings:
+        project_root = Path(__file__).resolve().parents[2]
+        settings_path = (project_root / "config" / "settings" / "full_llm_docker.yaml").resolve()
+    else:
+        settings_path = Path(args.settings).expanduser().resolve() if args.settings else default_settings_path()
     settings = load_settings(settings_path)
 
     roles_json_value = args.roles_json or settings.catalog.roles_json
@@ -164,6 +224,9 @@ def main() -> None:
         return
 
     workdir_value = args.workdir or settings.paths.workdir
+    if black_box_mode and not args.workdir:
+        goal_for_path = args.goal or settings.goal or "goal"
+        workdir_value = str(_default_blackbox_workdir(goal_for_path))
     if args.resolve_input_request:
         if not workdir_value:
             raise SystemExit("Workdir is required for --resolve-input-request.")
@@ -246,7 +309,13 @@ def main() -> None:
             output_dir=workdir / "output",
             executor=executor,
             policy=policy,
-            event_logger=EventLogger(workdir / "ai_art" / "runtime" / "events.jsonl", "input-resolver"),
+            event_logger=EventLogger(
+                workdir / "ai_art" / "runtime" / "events.jsonl",
+                "input-resolver",
+                stream_to_stdout=settings.observability.terminal_trace,
+                show_payload=settings.observability.trace_show_payload,
+                payload_max_chars=settings.observability.trace_payload_max_chars,
+            ),
             report_max_bytes=settings.runtime.runtime_report_max_bytes,
         )
         result = runtime.resolve_input_request(args.resolve_input_request, input_text)
@@ -264,6 +333,11 @@ def main() -> None:
         hardlink_values = settings.paths.hardlink_sources or []
 
     docker_image = args.docker_image if args.docker_image is not None else settings.runtime.docker_image
+    if black_box_mode and not docker_image:
+        raise SystemExit(
+            "Black-box mode requires Docker image in YAML (runtime.docker_image). "
+            "Set it in config/settings/full_llm_docker.yaml or pass --settings with docker_image."
+        )
     analyst_enabled = False if args.no_analyst_prepass else settings.analyst.enabled
     analyst_mode = args.analyst_mode or settings.analyst.mode
     execute_agent_actions = (
@@ -356,9 +430,27 @@ def main() -> None:
         memory_max_bytes=max(4096, int(memory_max_bytes)),
         analyst_enabled=analyst_enabled,
         analyst_mode=analyst_mode,
+        llm_enabled=settings.llm.enabled,
+        llm_provider=settings.llm.provider,
+        llm_model=settings.llm.model,
+        llm_base_url=settings.llm.base_url,
+        llm_api_key_env=settings.llm.api_key_env,
+        llm_timeout_sec=max(5, int(settings.llm.timeout_sec)),
+        llm_temperature=float(settings.llm.temperature),
+        llm_max_tokens=max(128, int(settings.llm.max_tokens)),
+        llm_context_window_tokens=max(2048, int(settings.llm.context_window_tokens)),
+        llm_cpu_threads=(int(settings.llm.cpu_threads) if settings.llm.cpu_threads is not None else None),
+        trace_terminal=settings.observability.terminal_trace,
+        trace_show_payload=settings.observability.trace_show_payload,
+        trace_payload_max_chars=max(80, int(settings.observability.trace_payload_max_chars)),
     )
     report = LocalOrchestrator(config).run()
-    print(f"Run complete. Report: {report}")
+    if black_box_mode:
+        manifest = _write_blackbox_manifest(config.workdir, goal, report)
+        print(f"Black-box run complete. Report: {report}")
+        print(f"Black-box result: {manifest}")
+    else:
+        print(f"Run complete. Report: {report}")
 
 
 if __name__ == "__main__":

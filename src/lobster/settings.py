@@ -52,6 +52,27 @@ class AnalystSettings:
 
 
 @dataclass(slots=True)
+class LLMSettings:
+    enabled: bool = False
+    provider: str = "openai-compatible"
+    model: str | None = None
+    base_url: str | None = None
+    api_key_env: str | None = None
+    timeout_sec: int = 120
+    temperature: float = 0.2
+    max_tokens: int = 1600
+    context_window_tokens: int = 8192
+    cpu_threads: int | None = None
+
+
+@dataclass(slots=True)
+class ObservabilitySettings:
+    terminal_trace: bool = False
+    trace_show_payload: bool = False
+    trace_payload_max_chars: int = 400
+
+
+@dataclass(slots=True)
 class AppSettings:
     goal: str | None = None
     paths: PathsSettings = field(default_factory=PathsSettings)
@@ -59,6 +80,8 @@ class AppSettings:
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
     policy: PolicySettings = field(default_factory=PolicySettings)
     analyst: AnalystSettings = field(default_factory=AnalystSettings)
+    llm: LLMSettings = field(default_factory=LLMSettings)
+    observability: ObservabilitySettings = field(default_factory=ObservabilitySettings)
 
 
 def default_settings_path() -> Path:
@@ -144,12 +167,36 @@ def _validate_runtime(runtime: RuntimeSettings) -> RuntimeSettings:
     return runtime
 
 
+def _validate_llm(llm: LLMSettings) -> LLMSettings:
+    if llm.timeout_sec < 5:
+        llm.timeout_sec = 5
+    if llm.max_tokens < 128:
+        llm.max_tokens = 128
+    if llm.context_window_tokens < 2048:
+        llm.context_window_tokens = 2048
+    if llm.cpu_threads is not None and llm.cpu_threads < 1:
+        llm.cpu_threads = 1
+    if llm.temperature < 0:
+        llm.temperature = 0.0
+    if llm.temperature > 2:
+        llm.temperature = 2.0
+    return llm
+
+
+def _validate_observability(observability: ObservabilitySettings) -> ObservabilitySettings:
+    if observability.trace_payload_max_chars < 80:
+        observability.trace_payload_max_chars = 80
+    return observability
+
+
 def _from_dict(payload: dict[str, Any]) -> AppSettings:
     paths_data = _as_dict(payload.get("paths"))
     catalog_data = _as_dict(payload.get("catalog"))
     runtime_data = _as_dict(payload.get("runtime"))
     policy_data = _as_dict(payload.get("policy"))
     analyst_data = _as_dict(payload.get("analyst"))
+    llm_data = _as_dict(payload.get("llm"))
+    observability_data = _as_dict(payload.get("observability"))
 
     app = AppSettings(
         goal=_as_str_or_none(payload.get("goal")),
@@ -192,6 +239,31 @@ def _from_dict(payload: dict[str, Any]) -> AppSettings:
         analyst=AnalystSettings(
             enabled=bool(analyst_data.get("enabled", True)),
             mode=_as_str_or_none(analyst_data.get("mode")) or "ultra-thinking",
+        ),
+        llm=_validate_llm(
+            LLMSettings(
+                enabled=bool(llm_data.get("enabled", False)),
+                provider=_as_str_or_none(llm_data.get("provider")) or "openai-compatible",
+                model=_as_str_or_none(llm_data.get("model")),
+                base_url=_as_str_or_none(llm_data.get("base_url")),
+                api_key_env=_as_str_or_none(llm_data.get("api_key_env")),
+                timeout_sec=int(llm_data.get("timeout_sec", 120)),
+                temperature=float(llm_data.get("temperature", 0.2)),
+                max_tokens=int(llm_data.get("max_tokens", 1600)),
+                context_window_tokens=int(llm_data.get("context_window_tokens", 8192)),
+                cpu_threads=(
+                    int(llm_data["cpu_threads"])
+                    if llm_data.get("cpu_threads") is not None
+                    else None
+                ),
+            )
+        ),
+        observability=_validate_observability(
+            ObservabilitySettings(
+                terminal_trace=bool(observability_data.get("terminal_trace", False)),
+                trace_show_payload=bool(observability_data.get("trace_show_payload", False)),
+                trace_payload_max_chars=int(observability_data.get("trace_payload_max_chars", 400)),
+            )
         ),
     )
     return app
