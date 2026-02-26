@@ -1,5 +1,11 @@
 # Lobster Multi-Agent System
 
+[![CI](https://github.com/yudin-s/lobster/actions/workflows/ci.yml/badge.svg)](https://github.com/yudin-s/lobster/actions/workflows/ci.yml)
+[![Lint](https://github.com/yudin-s/lobster/actions/workflows/lint.yml/badge.svg)](https://github.com/yudin-s/lobster/actions/workflows/lint.yml)
+[![Tests](https://github.com/yudin-s/lobster/actions/workflows/tests.yml/badge.svg)](https://github.com/yudin-s/lobster/actions/workflows/tests.yml)
+[![License](https://img.shields.io/github/license/yudin-s/lobster)](https://github.com/yudin-s/lobster/blob/main/LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+
 Локальная динамическая мультиагентная система с оркестратором, Docker-изоляцией исполнения, постоянной памятью и восстановлением контекста из `workdir`.
 
 - Единая точка входа по документации: [docs/INDEX.md](docs/INDEX.md)
