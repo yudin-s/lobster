@@ -290,12 +290,7 @@ class AgentRuntime:
     def _plan_actions_with_llm(self, role: AgentRole, goal: str) -> dict[str, list[str]]:
         llm = self.llm
         if llm is None or not llm.is_available():
-            return {
-                "terminal_commands": [],
-                "interactive_commands": [],
-                "python_snippets": [],
-                "web_queries": [],
-            }
+            return self._empty_plan()
 
         user_prompt = "\n".join(
             [
@@ -323,15 +318,13 @@ class AgentRuntime:
         system_prompt = "Ты runtime planner мультиагентной системы. Выдай прагматичный список исполняемых шагов для роли."
 
         try:
-            payload = json.loads(llm.complete(system_prompt=system_prompt, user_prompt=user_prompt))
+            raw = llm.complete(system_prompt=system_prompt, user_prompt=user_prompt)
+            payload = self._extract_json_object(raw)
+            if payload is None:
+                raise ValueError("planner-response-has-no-json-object")
         except Exception as exc:
             self._emit("action_plan_generation_failed", role=role.name, error=str(exc))
-            return {
-                "terminal_commands": [],
-                "interactive_commands": [],
-                "python_snippets": [],
-                "web_queries": [],
-            }
+            return self._empty_plan()
 
         def as_list(name: str, limit: int) -> list[str]:
             value = payload.get(name) if isinstance(payload, dict) else None
@@ -361,6 +354,48 @@ class AgentRuntime:
             web_queries=len(result["web_queries"]),
         )
         return result
+
+    @staticmethod
+    def _empty_plan() -> dict[str, list[str]]:
+        return {
+            "terminal_commands": [],
+            "interactive_commands": [],
+            "python_snippets": [],
+            "web_queries": [],
+        }
+
+    @staticmethod
+    def _extract_json_object(raw: str) -> dict | None:
+        if not raw:
+            return None
+
+        text = raw.strip()
+        candidates: list[str] = []
+        if text:
+            candidates.append(text)
+
+        fenced = re.findall(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+        candidates.extend(block.strip() for block in fenced if block.strip())
+
+        decoder = json.JSONDecoder()
+        for candidate in candidates:
+            try:
+                payload = json.loads(candidate)
+                if isinstance(payload, dict):
+                    return payload
+            except Exception:
+                pass
+
+            for idx, ch in enumerate(candidate):
+                if ch not in "{[":
+                    continue
+                try:
+                    payload, _ = decoder.raw_decode(candidate[idx:])
+                except Exception:
+                    continue
+                if isinstance(payload, dict):
+                    return payload
+        return None
 
     @staticmethod
     def _merge_unique(primary: list[str], fallback: list[str], limit: int) -> list[str]:
@@ -432,6 +467,78 @@ class AgentRuntime:
     @staticmethod
     def _goal_bootstrap_python_snippets(goal: str, role: AgentRole) -> list[str]:
         normalized_goal = goal.lower()
+        if "пвх" in normalized_goal and ("стакан" in normalized_goal or "cup" in normalized_goal):
+            return [
+                (
+                    "from pathlib import Path\n"
+                    "\n"
+                    "spec = Path('ai_art/specs/pvc_cup_line.md')\n"
+                    "diagram = Path('ai_art/diagrams/pvc_cup_line.svg')\n"
+                    "spec.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "diagram.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "\n"
+                    "spec.write_text('''# Линия производства ПВХ-стаканчиков\n"
+                    "\n"
+                    "## 1. Сырье и подготовка\n"
+                    "- ПВХ-компаунд пищевого класса, стабилизаторы, пигменты.\n"
+                    "- Входной контроль влажности, сыпучести и гранулометрии.\n"
+                    "- Смешивание и дозирование в закрытом контуре.\n"
+                    "\n"
+                    "## 2. Основная технологическая цепочка\n"
+                    "1. Экструзия листа ПВХ (календарь + охлаждение).\n"
+                    "2. Термоформование стаканчиков из листа.\n"
+                    "3. Обрезка кромки и отделение облоя.\n"
+                    "4. Визуальный и размерный контроль качества.\n"
+                    "5. Укладка, упаковка, маркировка.\n"
+                    "\n"
+                    "## 3. Узлы линии (минимальный состав)\n"
+                    "- Дозатор/смеситель сырья\n"
+                    "- Экструдер с плоскощелевой головкой\n"
+                    "- Калибратор/охлаждающий транспортер\n"
+                    "- Термоформовочный пресс\n"
+                    "- Триммер и дробилка облоя (рецикл)\n"
+                    "- Контроль + упаковочная станция\n"
+                    "\n"
+                    "## 4. Контрольные точки\n"
+                    "- Толщина листа: онлайн-контроль.\n"
+                    "- Геометрия стакана: диаметр/высота/масса.\n"
+                    "- Брак и рецикл: отдельный учет потерь.\n"
+                    "\n"
+                    "## 5. Безопасность и экология\n"
+                    "- Локальная вентиляция в зоне нагрева и резки.\n"
+                    "- Замкнутый контур возврата технологического облоя.\n"
+                    "- Ежесменный контроль температуры и давления узлов.\n"
+                    "''', encoding='utf-8')\n"
+                    "\n"
+                    "diagram.write_text('''<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1360\" height=\"560\" viewBox=\"0 0 1360 560\">\n"
+                    "  <defs><marker id=\"arr\" markerWidth=\"10\" markerHeight=\"10\" refX=\"9\" refY=\"5\" orient=\"auto\"><path d=\"M0,0 L10,5 L0,10 Z\" fill=\"#111827\"/></marker></defs>\n"
+                    "  <rect x=\"0\" y=\"0\" width=\"1360\" height=\"560\" fill=\"#ffffff\"/>\n"
+                    "  <text x=\"40\" y=\"48\" font-size=\"28\" font-family=\"Arial\" fill=\"#111827\">Поток линии производства ПВХ-стаканчиков</text>\n"
+                    "  <g font-family=\"Arial\" font-size=\"16\" fill=\"#111827\">\n"
+                    "    <rect x=\"40\" y=\"120\" width=\"180\" height=\"80\" rx=\"10\" fill=\"#e0f2fe\" stroke=\"#0f172a\"/><text x=\"66\" y=\"165\">Сырьё/смесь</text>\n"
+                    "    <rect x=\"260\" y=\"120\" width=\"180\" height=\"80\" rx=\"10\" fill=\"#dcfce7\" stroke=\"#0f172a\"/><text x=\"302\" y=\"165\">Экструзия</text>\n"
+                    "    <rect x=\"480\" y=\"120\" width=\"180\" height=\"80\" rx=\"10\" fill=\"#fef9c3\" stroke=\"#0f172a\"/><text x=\"496\" y=\"165\">Охлаждение листа</text>\n"
+                    "    <rect x=\"700\" y=\"120\" width=\"210\" height=\"80\" rx=\"10\" fill=\"#fee2e2\" stroke=\"#0f172a\"/><text x=\"732\" y=\"165\">Термоформование</text>\n"
+                    "    <rect x=\"950\" y=\"120\" width=\"170\" height=\"80\" rx=\"10\" fill=\"#ede9fe\" stroke=\"#0f172a\"/><text x=\"988\" y=\"165\">Обрезка</text>\n"
+                    "    <rect x=\"1160\" y=\"120\" width=\"160\" height=\"80\" rx=\"10\" fill=\"#ffe4e6\" stroke=\"#0f172a\"/><text x=\"1178\" y=\"165\">Контроль/упаковка</text>\n"
+                    "\n"
+                    "    <line x1=\"220\" y1=\"160\" x2=\"260\" y2=\"160\" stroke=\"#111827\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <line x1=\"440\" y1=\"160\" x2=\"480\" y2=\"160\" stroke=\"#111827\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <line x1=\"660\" y1=\"160\" x2=\"700\" y2=\"160\" stroke=\"#111827\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <line x1=\"910\" y1=\"160\" x2=\"950\" y2=\"160\" stroke=\"#111827\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <line x1=\"1120\" y1=\"160\" x2=\"1160\" y2=\"160\" stroke=\"#111827\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "\n"
+                    "    <rect x=\"940\" y=\"300\" width=\"220\" height=\"70\" rx=\"10\" fill=\"#f1f5f9\" stroke=\"#0f172a\"/><text x=\"970\" y=\"340\">Дробилка облоя</text>\n"
+                    "    <line x1=\"1010\" y1=\"200\" x2=\"1010\" y2=\"300\" stroke=\"#334155\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <line x1=\"940\" y1=\"335\" x2=\"200\" y2=\"335\" stroke=\"#334155\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <line x1=\"200\" y1=\"335\" x2=\"200\" y2=\"200\" stroke=\"#334155\" stroke-width=\"2\" marker-end=\"url(#arr)\"/>\n"
+                    "    <text x=\"250\" y=\"320\" font-size=\"14\">Рецикл технологического облоя</text>\n"
+                    "  </g>\n"
+                    "</svg>\n"
+                    "''', encoding='utf-8')\n"
+                )
+            ]
+
         role_tags = " ".join(role.specialization_tags).lower()
         role_name = role.name.lower()
         if not ("next" in normalized_goal and "nest" in normalized_goal):

@@ -15,6 +15,7 @@ env/
 dist/
 build/
 *.egg-info/
+pip-wheel-metadata/
 
 # OS/editor
 .DS_Store
@@ -23,9 +24,22 @@ build/
 # Runtime/temp outputs
 /tmp/
 *.log
+*.out
+
+# Python packaging/test artifacts
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# Local env files
+.env
+.env.*
+!.env.example
 
 # Local workdirs created by runs
 ai_art/
 output/
 linked_projects/
 workdir/
+workdir_isolated/

@@ -63,6 +63,27 @@ def test_action_plan_fallback_on_invalid_json(tmp_path: Path) -> None:
     assert plan["terminal_commands"] == []
 
 
+def test_action_plan_parses_fenced_json(tmp_path: Path) -> None:
+    llm = _StubLLM(
+        """
+        Вот план:
+        ```json
+        {
+          "terminal_commands": ["echo hello"],
+          "interactive_commands": [],
+          "python_snippets": [],
+          "web_queries": ["pvc cup manufacturing line"]
+        }
+        ```
+        """
+    )
+    runtime = _runtime(tmp_path, llm)
+    role = _Role()
+    plan = runtime._plan_actions_with_llm(role, "goal")
+    assert plan["terminal_commands"] == ["echo hello"]
+    assert plan["web_queries"] == ["pvc cup manufacturing line"]
+
+
 def test_normalize_command_tracks_cwd_and_next_flags(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path, None)
     cwd, cmd = runtime._normalize_command("mkdir -p nextjs && cd nextjs", ".")
@@ -93,6 +114,18 @@ def test_goal_bootstrap_python_snippets_for_next_nest() -> None:
     assert len(snippets) == 1
     assert "entries.controller.ts" in snippets[0]
     assert "Guestbook" in snippets[0]
+
+
+def test_goal_bootstrap_python_snippets_for_pvc_line() -> None:
+    role = _Role()
+    snippets = AgentRuntime._goal_bootstrap_python_snippets(
+        "Исследуй и спроектируй линию для производства ПВХ стаканчиков",
+        role,  # type: ignore[arg-type]
+    )
+    assert len(snippets) == 1
+    assert "ai_art/specs/pvc_cup_line.md" in snippets[0]
+    assert "ai_art/diagrams/pvc_cup_line.svg" in snippets[0]
+    assert "<svg" in snippets[0]
 
 
 def test_ensure_runtime_dependencies_wraps_node_commands() -> None:

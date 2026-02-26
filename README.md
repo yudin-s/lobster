@@ -163,6 +163,35 @@ mypy src
 pytest -q
 ```
 
+## Публикация на GitHub
+
+Репозиторий для публичного релиза: `https://github.com/yudin-s/lobster`.
+
+Перед публикацией:
+
+1. Убедиться, что в индексе git нет локальных артефактов (`__pycache__`, `*.egg-info`, `workdir/*`).
+2. Запустить проверки качества:
+
+```bash
+ruff check src tests
+mypy src
+pytest -q
+```
+
+3. Проверить каталог ролей:
+
+```bash
+lobster-orchestrator --validate-catalog --roles-json ./config/roles_catalog.json --roles-md ./config/roles_catalog.md
+```
+
+Полезные файлы для публичного репозитория:
+
+- Лицензия: [LICENSE](LICENSE)
+- Правила вклада: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Политика безопасности: [SECURITY.md](SECURITY.md)
+- Кодекс поведения: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- История изменений: [CHANGELOG.md](CHANGELOG.md)
+
 ## Модели для тестов
 
 Рекомендуемые модели для локального MacBook Pro M1 Pro (32GB unified memory):
